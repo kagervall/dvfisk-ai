@@ -86,7 +86,7 @@ CREATE TABLE site (
     provplats_id               INTEGER UNIQUE,
     stations_id                INTEGER,
     lan                        TEXT NOT NULL REFERENCES county(lan),
-    haro_nr                    INTEGER NOT NULL,
+    haro_nr                    INTEGER NOT NULL REFERENCES drainage_basin(haro_nr),
     vattendrag                 TEXT NOT NULL,
     lokal                      TEXT,
     eu_cd                      TEXT,
