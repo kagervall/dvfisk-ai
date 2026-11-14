@@ -106,8 +106,8 @@ CREATE TABLE site (
     trout0_min_density         REAL,
     trout0_max_density         REAL,
     predicted_salmonid_density REAL,
-    trout0_share_pct           REAL,
-    trout_large_share_pct      REAL,
+    trout0_share           REAL,
+    trout_large_share      REAL,
     water_velocity             TEXT,
     latest_vix_value           REAL,
     latest_vix_class           TEXT REFERENCES vix_class(code),
@@ -366,8 +366,8 @@ def build_database(
             "n_occasions, n_years, n_vix_values, first_year, last_year, "
             "fished_area, no_catch, trout_min_density, trout_max_density, "
             "trout0_min_density, trout0_max_density, "
-            "predicted_salmonid_density, trout0_share_pct, "
-            "trout_large_share_pct, water_velocity, latest_vix_value, "
+            "predicted_salmonid_density, trout0_share, "
+            "trout_large_share, water_velocity, latest_vix_value, "
             "latest_vix_class, alla_vix_raw, url"
             ") VALUES (" + ",".join("?" * 31) + ")"
         )

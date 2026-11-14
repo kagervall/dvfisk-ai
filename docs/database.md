@@ -107,8 +107,8 @@ One row per site. 31 columns.
 | `trout0_min_density` | REAL | 96 | Trout age-0 density, lower bound. |
 | `trout0_max_density` | REAL | 96 | Trout age-0 density, upper bound. |
 | `predicted_salmonid_density` | REAL | 1,080 | Predicted salmonid density for the site. |
-| `trout0_share_pct` | REAL | 96 | Share of samples containing age-0 trout, percent. |
-| `trout_large_share_pct` | REAL | 35 | Share of samples containing trout larger than age 0, percent. |
+| `trout0_share` | REAL | 96 | Share of samples containing age-0 trout, 0–1. |
+| `trout_large_share` | REAL | 35 | Share of samples containing trout larger than age 0, 0–1. |
 | `water_velocity` | TEXT | 405 | Velocity class: `Ström`, `Stråk/For`, `Lugn`, `Ström/Str`, `Lugn/Strö`. |
 | `latest_vix_value` | REAL | 1,123 | Parsed from `senasteVIX`, e.g. `0,28 (M)` → `0.28`. |
 | `latest_vix_class` | TEXT → `vix_class.code` | 1,123 | Status class letter from `senasteVIX`. |
@@ -237,8 +237,8 @@ limit 5;
 | `öringLägstaTäthet` / `öringHögstaTäthet` | `site.trout_min_density` / `trout_max_density` |
 | `öring0LägstaTäthet` / `öring0HögstaTäthet` | `site.trout0_min_density` / `trout0_max_density` |
 | `predikteradTäthetLaxfisk` | `site.predicted_salmonid_density` |
-| `andelMedÖring0Proc` | `site.trout0_share_pct` |
-| `andelMedÖringStörreProc` | `site.trout_large_share_pct` |
+| `andelMedÖring0Proc` | `site.trout0_share` |
+| `andelMedÖringStörreProc` | `site.trout_large_share` |
 | `vattenhastighet` | `site.water_velocity` |
 | `senasteVIX` | `site.latest_vix_value` + `latest_vix_class` |
 | `allaVIX` | `site.alla_vix_raw` + `n_vix_values` |
@@ -275,6 +275,11 @@ identity, and treat `vattendrag` + `lokal` as the human-readable site.
 **Units are not declared by the API.** Density and area fields have no unit in
 the OpenAPI schema. SERS normally reports densities per 100 m² and area in m²;
 confirm before publishing derived figures.
+
+**The `…Proc` fields are fractions, not percentages.** `andelMedÖring0Proc`
+and `andelMedÖringStörreProc` hold values from 0 to 1 despite the name. They
+are stored unchanged as `trout0_share` and `trout_large_share`; multiply by 100
+only when displaying a percentage.
 
 ## Example queries
 
