@@ -1,0 +1,12 @@
+# Raw and derived artifacts, rebuilt by importer/fetch_sers.py and
+# importer/build_db.py. Data does not belong in git.
+data_raw/
+
+__pycache__/
+*.py[cod]
+
+# Editor backups
+*~
+
+# Legacy generated CSV (replaced by data_raw/sers_aggregerad_rapport.json)
+importer/report.csv
