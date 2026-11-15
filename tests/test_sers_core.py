@@ -357,9 +357,52 @@ class SnapshotTests(unittest.TestCase):
     def test_resolve_name_finds_basin_and_stream(self) -> None:
         resolved = core.resolve_name(self.connection, "Rickleån")
         self.assertTrue(resolved["exact"])
-        kinds = {(m["kind"], m.get("haro_nr")) for m in resolved["matches"]}
+        self.assertEqual(resolved["exact_total"], 2)
+        self.assertFalse(resolved["ambiguous"])  # basin + stream, same haro_nr
+        kinds = {(m["kind"], m.get("haro_nr")) for m in resolved["exact_matches"]}
         self.assertIn(("basin", 24000), kinds)
         self.assertIn(("stream", 24000), kinds)
+
+    def test_resolve_reports_two_sites_in_two_basins(self) -> None:
+        resolved = core.resolve_name(self.connection, "Fräkenbäcken")
+        self.assertTrue(resolved["exact"])
+        self.assertTrue(resolved["ambiguous"])
+        self.assertEqual(resolved["kinds"]["site"], 2)
+        self.assertEqual(resolved["kinds"]["stream"], 0)
+        self.assertEqual(
+            {match["haro_nr"] for match in resolved["exact_matches"]}, {24000, 108000}
+        )
+
+    def test_resolve_kind_filter_can_empty_the_answer(self) -> None:
+        resolved = core.resolve_name(self.connection, "Fräkenbäcken", kind="stream")
+        self.assertFalse(resolved["exact"])
+        self.assertEqual(resolved["exact_total"], 0)
+        self.assertEqual(resolved["kind"], "stream")
+
+    def test_resolve_truncates_common_site_names(self) -> None:
+        resolved = core.resolve_name(self.connection, "Mynningen", limit=5)
+        self.assertEqual(len(resolved["exact_matches"]), 5)
+        self.assertGreater(resolved["exact_total"], 50)
+        self.assertTrue(resolved["truncated"])
+        self.assertTrue(resolved["ambiguous"])
+
+    def test_resolve_mixed_kinds_are_ambiguous(self) -> None:
+        resolved = core.resolve_name(self.connection, "Fräkentjärnbäcken")
+        self.assertTrue(resolved["ambiguous"])
+        self.assertGreater(resolved["kinds"]["stream"], 0)
+        self.assertGreater(resolved["kinds"]["site"], 0)
+
+    def test_resolve_suggests_near_name(self) -> None:
+        resolved = core.resolve_name(self.connection, "Rickleåm")
+        self.assertFalse(resolved["exact"])
+        self.assertEqual(resolved["exact_total"], 0)
+        self.assertEqual(resolved["exact_matches"], [])
+        names = {suggestion["name"] for suggestion in resolved["suggestions"]}
+        self.assertIn("Rickleån", names)
+
+    def test_resolve_rejects_unknown_kind(self) -> None:
+        with self.assertRaises(core.SersInvalidFilter):
+            core.resolve_name(self.connection, "Rickleån", kind="river")
 
     def test_find_sites_returns_lokal_ids(self) -> None:
         result = core.find_sites(self.connection, vattendrag="Rickleån", limit=5)

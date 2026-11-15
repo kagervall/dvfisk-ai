@@ -85,7 +85,7 @@ resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_s
 
 | Tool | Purpose |
 |---|---|
-| `resolve_name` | Exact county, watercourse, basin, or site name |
+| `resolve_name` | Exact county, watercourse, basin, or site name; flags ambiguous names |
 | `find_sites` | `lokal_id` + `provplats_id` for a län / haroNr / vattendrag |
 | `hydrate_basin` | Fetch once per basin; cached 168 h, shared across agents |
 | `vix_series` | Per-year VIX and fish densities, from SQLite |

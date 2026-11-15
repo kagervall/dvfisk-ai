@@ -22,16 +22,21 @@ user question
    └─ vix_series(lokal_id=…)            → per-year VIX, from SQLite, milliseconds
 ```
 
-Three rules follow from this:
+Four rules follow from this:
 
 1. **Never guess a name.** County spellings, watercourse names, and basin codes
    must match the database. `resolve_name` returns what exists, plus the
-   `haro_nr` the other tools need. A misspelling comes back as an error with
-   suggestions, not as an empty result.
-2. **Never ask the API for a whole county or the whole country.** The VIX
+   `haro_nr` the other tools need. A misspelling comes back as suggestions, not
+   as an empty result.
+2. **An unambiguous answer or a question.** If `resolve_name` reports
+   `ambiguous: true`, or `exact: false`, the agent must show the candidates and
+   ask which one the user meant. It must not pick one, and must not hydrate a
+   basin before the choice is made. See
+   [When a name resolves to several places](#when-a-name-resolves-to-several-places).
+3. **Never ask the API for a whole county or the whole country.** The VIX
    detail endpoint's smallest slice is a basin. Hydrate that basin, then query
    locally as often as you like.
-3. **Never re-download to answer a new question.** If `find_sites` reports
+4. **Never re-download to answer a new question.** If `find_sites` reports
    `has_detail: 1`, the data is already local.
 
 ## Tools
@@ -39,7 +44,7 @@ Three rules follow from this:
 | Tool | Use it when |
 |---|---|
 | `snapshot_info()` | You need to know how old the data is, or which basins are hydrated. |
-| `resolve_name(text)` | The user names a county, watercourse, basin, or site. |
+| `resolve_name(text, kind?)` | The user names a county, watercourse, basin, or site. |
 | `list_counties()` | The county name is uncertain and you want the full list. |
 | `list_basins(min_year?)` | You want valid `haro_nr` values with data coverage. |
 | `list_streams(lan?, haro_nr?, min_year?)` | You need the exact spelling of a watercourse. |
@@ -61,8 +66,8 @@ Every successful response ends with a provenance block:
 
 ```json
 "data_version": {
-  "built_at": "2026-11-15T13:57:20Z",
-  "source_sha256": "14b8f699b90e",
+  "built_at": "2026-11-15T14:09:35Z",
+  "source_sha256": "ec6500816d1b",
   "schema_version": "2"
 }
 ```
@@ -70,6 +75,30 @@ Every successful response ends with a provenance block:
 Lists carry `total`, `count`, `offset`, and `truncated`. When `truncated` is
 true, page with `offset` — do not raise `limit` until the result stops being
 truncated, because `limit` is capped at 1000.
+
+`resolve_name` is not a list, and has its own shape:
+
+```json
+{
+  "query": "Fräkenbäcken",
+  "kind": null,
+  "exact": true,
+  "exact_total": 2,
+  "kinds": { "county": 0, "basin": 0, "stream": 0, "site": 2 },
+  "exact_matches": [
+    { "kind": "site", "name": "Fräkenbäcken", "lan": "Värmland", "haro_nr": 108000, "lokal_id": "666120-139471" },
+    { "kind": "site", "name": "Fräkenbäcken", "lan": "Västerbotten", "haro_nr": 24000, "lokal_id": "713615-174020" }
+  ],
+  "suggestions": [],
+  "truncated": false,
+  "ambiguous": true
+}
+```
+
+`exact_matches` is capped at `limit`; `exact_total` counts everything, and
+`truncated` says whether the two differ. `suggestions` is populated only when
+nothing matched exactly (`exact: false`) — a typo (`Rickleåm`) or a partial
+name (`Fräkenbäck`).
 
 Failures return an error envelope instead of throwing:
 
@@ -86,6 +115,44 @@ Failures return an error envelope instead of throwing:
 Codes: `invalid_filter`, `not_found`, `unavailable`, `api_unavailable`,
 `forbidden`, `internal_error`. A `hint` is present when the server knows a
 better value to try.
+
+## When a name resolves to several places
+
+`ambiguous` is computed by collapsing matches onto the place they name:
+sites by `lokal_id`, and a basin plus a watercourse with the same name and the
+same `haro_nr` onto one watercourse. So `Rickleån` (basin + stream, haro 24000)
+is not ambiguous, while `Fräkenbäcken` (two sites, two basins) is.
+
+| Response | Meaning | Action |
+|---|---|---|
+| `exact: true`, `ambiguous: false` | One place | Proceed; repeat the name and `haro_nr`/`lokal_id` in the reply. |
+| `exact: true`, `ambiguous: true` | Several different places share the name | Present the candidates as a numbered list (max 5) and ask. |
+| `exact: false` with `suggestions` | No exact hit, but near names exist | Offer the spellings and ask which is meant. |
+| `exact: false`, no suggestions | The name is not in the data | Say so; suggest `list_streams` / `list_counties` or a broader `find_sites`. |
+
+Asking means a numbered list of at most five rows, each with the fields that
+distinguish the candidates — name, kind, county, `haro_nr`,
+`lokal_id`/`provplats_id`, year range or site count. Do not call
+`hydrate_basin` before the choice is made: it is a network fetch per basin, and
+the wrong basin costs time and produces a wrong answer.
+
+When `truncated` is true the list is capped, not complete. Say that more exist
+and narrow the search with `kind` (`county`/`basin`/`stream`/`site`) or another
+filter, rather than listing all of them.
+
+**The one allowed assumption.** An agent may proceed without asking only when
+every candidate yields the same value in everything the answer depends on —
+for example two rows with the same `haro_nr`, or two names for the same
+`lokal_id`. It must then state the assumption in the reply: "I read X as Y
+(haro_nr Z); tell me if you meant the other."
+
+Two traps worth knowing, both real:
+
+- `Fräkenbäcken` exists only as a *site*, in two basins (Klammaälven/Värmland
+  and Tryssjöbäcken/Västerbotten). No watercourse has that name, so
+  `resolve_name("Fräkenbäcken", kind="stream")` returns `exact: false`.
+- `Mynningen` is a very common site name (over a hundred sites). An answer
+  without a county or watercourse is not an answer.
 
 ## Worked example
 

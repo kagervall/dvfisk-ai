@@ -403,79 +403,239 @@ def _canonical_species(connection: sqlite3.Connection, name: str) -> str:
     )
 
 
+RESOLVE_KINDS = ("county", "basin", "stream", "site")
+SUGGESTION_LIMIT = 5
+
+
+def _resolve_group(item: dict[str, Any]) -> tuple[Any, ...]:
+    """Collapse exact matches that name the same place.
+
+    A basin and a watercourse with the same name and the same ``haro_nr`` are
+    one thing to the caller (Rickleån), so they must not read as two competing
+    candidates. Two sites are always distinct.
+    """
+    kind = item["kind"]
+    if kind == "site":
+        return ("site", item.get("lokal_id"))
+    if kind in ("basin", "stream"):
+        kind = "watercourse"
+    return (kind, item["name"].casefold(), item.get("haro_nr"))
+
+
+def _fuzzy_suggestions(
+    connection: sqlite3.Connection,
+    folded: str,
+    cap: int,
+    want: Iterable[str],
+) -> list[dict[str, Any]]:
+    """Near-name suggestions across every kind, for a name that matched nothing.
+
+    Substring search catches a truncated name; ``difflib`` catches a misspelt
+    one (Rickleåm -> Rickleån). Both are worth offering, because a caller that
+    sees no exact match otherwise has nothing to go on.
+    """
+    pool: dict[str, list[dict[str, Any]]] = {}
+
+    def add(key: str, item: dict[str, Any]) -> None:
+        pool.setdefault(key.casefold(), []).append(item)
+
+    if "county" in want:
+        for (lan,) in connection.execute("SELECT lan FROM county ORDER BY lan"):
+            add(lan, {"kind": "county", "name": lan})
+
+    if "basin" in want:
+        for row in connection.execute(
+            "SELECT haro_nr, name FROM drainage_basin ORDER BY name"
+        ):
+            add(
+                row["name"],
+                {"kind": "basin", "name": row["name"], "haro_nr": row["haro_nr"]},
+            )
+
+    if "stream" in want:
+        for row in connection.execute(
+            """
+            SELECT vattendrag, lan, haro_nr, COUNT(*) AS n_sites,
+                   MIN(first_year) AS first_year, MAX(last_year) AS last_year
+            FROM site
+            GROUP BY vattendrag, lan, haro_nr
+            ORDER BY vattendrag
+            """
+        ):
+            add(
+                row["vattendrag"],
+                {
+                    "kind": "stream",
+                    "name": row["vattendrag"],
+                    "lan": row["lan"],
+                    "haro_nr": row["haro_nr"],
+                    "n_sites": row["n_sites"],
+                    "first_year": row["first_year"],
+                    "last_year": row["last_year"],
+                },
+            )
+
+    if "site" in want:
+        for row in connection.execute(
+            """
+            SELECT lokal_id, provplats_id, vattendrag, lokal, lan, haro_nr
+            FROM site
+            WHERE lokal IS NOT NULL
+            ORDER BY vattendrag, lokal
+            """
+        ):
+            add(
+                row["lokal"],
+                {
+                    "kind": "site",
+                    "lokal_id": row["lokal_id"],
+                    "provplats_id": row["provplats_id"],
+                    "name": row["lokal"],
+                    "vattendrag": row["vattendrag"],
+                    "lan": row["lan"],
+                    "haro_nr": row["haro_nr"],
+                },
+            )
+
+    hits: list[dict[str, Any]] = []
+    for row in [item for items in pool.values() for item in items]:
+        if len(hits) >= cap:
+            break
+        if folded in row["name"].casefold():
+            hits.append(row)
+    if hits:
+        return hits[:cap]
+
+    close = difflib.get_close_matches(folded, list(pool), n=cap, cutoff=0.7)
+    for name in close:
+        for row in pool[name]:
+            if len(hits) >= cap:
+                return hits
+            hits.append(row)
+    return hits[:cap]
+
+
 def resolve_name(
     connection: sqlite3.Connection,
     text: str,
     *,
+    kind: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Resolve a user-supplied name to exact counties, basins, streams, sites."""
+    """Resolve a user-supplied name to exact counties, basins, streams, sites.
+
+    The response is built so a caller can decide whether it has an answer or a
+    question:
+
+    * ``exact_matches`` -- exact hits, capped at ``limit``
+    * ``exact_total``   -- how many exist, including those not returned
+    * ``kinds``         -- exact hits per kind, zeros included
+    * ``suggestions``   -- near misses, only when nothing matched exactly
+    * ``truncated``     -- ``exact_total`` exceeds the returned list
+    * ``ambiguous``     -- more than one distinct place matched
+
+    ``ambiguous`` is the field that matters: it is true for two sites named
+    Fräkenbäcken in different basins, and false for a basin and a watercourse
+    that share a name and a ``haro_nr``.
+
+    A narrowed search that returns nothing does not mean the name is unknown:
+    the same name may match another kind, so resolve again without ``kind``.
+    """
     needle = text.strip()
     if not needle:
         raise SersInvalidFilter("empty name")
+    if kind is not None and kind not in RESOLVE_KINDS:
+        raise SersInvalidFilter(
+            f"unknown kind: {kind!r}",
+            hint="use one of: " + ", ".join(RESOLVE_KINDS),
+        )
 
     folded = needle.casefold()
     limit = _clamp(limit, default=20)
+
     exact: list[dict[str, Any]] = []
-    partial: list[dict[str, Any]] = []
+    suggestions: list[dict[str, Any]] = []
+    kinds = {name: 0 for name in RESOLVE_KINDS}
+    groups: set[tuple[Any, ...]] = set()
+    seen: set[tuple[Any, ...]] = set()
+    offered: set[tuple[Any, ...]] = set()
+    want = (kind,) if kind else RESOLVE_KINDS
 
-    def add(bucket: list[dict[str, Any]], item: dict[str, Any]) -> None:
-        if len(bucket) < limit and item not in bucket:
-            bucket.append(item)
+    def record(item: dict[str, Any], key: tuple[Any, ...]) -> None:
+        if key in seen:
+            return
+        seen.add(key)
+        kinds[item["kind"]] += 1
+        groups.add(_resolve_group(item))
+        if len(exact) < limit:
+            exact.append(item)
 
-    for (lan,) in connection.execute("SELECT lan FROM county ORDER BY lan"):
-        if lan.casefold() == folded:
-            add(exact, {"kind": "county", "name": lan})
-        elif folded in lan.casefold():
-            add(partial, {"kind": "county", "name": lan})
+    def offer(item: dict[str, Any], key: tuple[Any, ...]) -> None:
+        group = _resolve_group(item)
+        if (
+            len(suggestions) < SUGGESTION_LIMIT
+            and key not in seen
+            and group not in offered
+        ):
+            offered.add(group)
+            suggestions.append(item)
 
-    for row in connection.execute(
-        "SELECT haro_nr, name FROM drainage_basin ORDER BY name"
-    ):
-        if row["name"].casefold() == folded:
-            add(exact, {"kind": "basin", "name": row["name"], "haro_nr": row["haro_nr"]})
-        elif folded in row["name"].casefold():
-            add(
-                partial,
-                {"kind": "basin", "name": row["name"], "haro_nr": row["haro_nr"]},
-            )
+    if "county" in want:
+        for (lan,) in connection.execute("SELECT lan FROM county ORDER BY lan"):
+            item = {"kind": "county", "name": lan}
+            key = ("county", lan.casefold())
+            if lan.casefold() == folded:
+                record(item, key)
+            elif folded in lan.casefold():
+                offer(item, key)
 
-    for row in connection.execute(
-        """
-        SELECT vattendrag, lan, haro_nr, COUNT(*) AS n_sites,
-               MIN(first_year) AS first_year, MAX(last_year) AS last_year
-        FROM site
-        GROUP BY vattendrag, lan, haro_nr
-        ORDER BY vattendrag
-        """
-    ):
-        item = {
-            "kind": "stream",
-            "name": row["vattendrag"],
-            "lan": row["lan"],
-            "haro_nr": row["haro_nr"],
-            "n_sites": row["n_sites"],
-            "first_year": row["first_year"],
-            "last_year": row["last_year"],
-        }
-        if row["vattendrag"].casefold() == folded:
-            add(exact, item)
-        elif folded in row["vattendrag"].casefold():
-            add(partial, item)
+    if "basin" in want:
+        for row in connection.execute(
+            "SELECT haro_nr, name FROM drainage_basin ORDER BY name"
+        ):
+            item = {"kind": "basin", "name": row["name"], "haro_nr": row["haro_nr"]}
+            key = ("basin", row["haro_nr"])
+            if row["name"].casefold() == folded:
+                record(item, key)
+            elif folded in row["name"].casefold():
+                offer(item, key)
 
-    for row in connection.execute(
-        """
-        SELECT lokal_id, provplats_id, vattendrag, lokal, lan, haro_nr
-        FROM site
-        WHERE lokal = ? COLLATE NOCASE OR lokal_id = ?
-        ORDER BY vattendrag, lokal
-        LIMIT ?
-        """,
-        (needle, needle, limit),
-    ):
-        add(
-            exact,
-            {
+    if "stream" in want:
+        for row in connection.execute(
+            """
+            SELECT vattendrag, lan, haro_nr, COUNT(*) AS n_sites,
+                   MIN(first_year) AS first_year, MAX(last_year) AS last_year
+            FROM site
+            GROUP BY vattendrag, lan, haro_nr
+            ORDER BY vattendrag
+            """
+        ):
+            item = {
+                "kind": "stream",
+                "name": row["vattendrag"],
+                "lan": row["lan"],
+                "haro_nr": row["haro_nr"],
+                "n_sites": row["n_sites"],
+                "first_year": row["first_year"],
+                "last_year": row["last_year"],
+            }
+            key = ("stream", row["vattendrag"].casefold(), row["lan"], row["haro_nr"])
+            if row["vattendrag"].casefold() == folded:
+                record(item, key)
+            elif folded in row["vattendrag"].casefold():
+                offer(item, key)
+
+    if "site" in want:
+        for row in connection.execute(
+            """
+            SELECT lokal_id, provplats_id, vattendrag, lokal, lan, haro_nr
+            FROM site
+            WHERE lokal = ? COLLATE NOCASE OR lokal_id = ?
+            ORDER BY vattendrag, lokal
+            """,
+            (needle, needle),
+        ):
+            item = {
                 "kind": "site",
                 "lokal_id": row["lokal_id"],
                 "provplats_id": row["provplats_id"],
@@ -483,15 +643,31 @@ def resolve_name(
                 "vattendrag": row["vattendrag"],
                 "lan": row["lan"],
                 "haro_nr": row["haro_nr"],
-            },
-        )
+            }
+            record(item, ("site", row["lokal_id"]))
 
-    matches = exact + partial
+    exact_total = sum(kinds.values())
+    if exact_total == 0:
+        # Substring hits already landed in ``suggestions``; a typo produced
+        # nothing at all, so top up with near names across every kind.
+        for item in _fuzzy_suggestions(connection, folded, SUGGESTION_LIMIT, want):
+            key = (
+                ("site", item["lokal_id"])
+                if item["kind"] == "site"
+                else (item["kind"], item["name"].casefold(), item.get("haro_nr"))
+            )
+            offer(item, key)
+
     return {
         "query": text,
-        "exact": bool(exact),
-        "count": len(matches),
-        "matches": matches[:limit],
+        "kind": kind,
+        "exact": exact_total > 0,
+        "exact_total": exact_total,
+        "kinds": kinds,
+        "exact_matches": exact,
+        "suggestions": [] if exact_total else suggestions,
+        "truncated": exact_total > len(exact),
+        "ambiguous": len(groups) > 1,
         "data_version": data_version(connection),
     }
 

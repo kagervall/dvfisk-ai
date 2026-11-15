@@ -121,15 +121,37 @@ def snapshot_info() -> dict[str, Any]:
 
 
 @server.tool()
-def resolve_name(text: str, limit: int = 20) -> dict[str, Any]:
+def resolve_name(
+    text: str, kind: str | None = None, limit: int = 20
+) -> dict[str, Any]:
     """Resolve a name the user typed to exact database values.
 
     Matches counties, drainage basins, watercourses, and sites. Use this
     before any other filter tool: county spellings and watercourse names must
     match the database exactly, and this returns the haro_nr codes that
     hydrate_basin() and find_sites() need.
+
+    The response is built to separate an answer from a question:
+
+    - ``exact`` / ``exact_total`` / ``exact_matches``: what matched, and how
+      many there are in total (``exact_matches`` may be capped by ``limit``;
+      ``truncated`` says so).
+    - ``kinds``: exact hits per kind -- county, basin, stream, site.
+    - ``ambiguous``: more than one distinct place matched.
+    - ``suggestions``: near names, only when nothing matched exactly (a typo
+      such as "Rickleåm" or a partial name such as "Fräkenbäck").
+
+    If ``ambiguous`` is true or ``exact`` is false, stop and ask the user to
+    choose among the candidates. Do not pick one, and do not call
+    hydrate_basin() before the choice is made. If several plausible
+    candidates are identical in every value the answer depends on, you may
+    proceed, but say in the reply which assumption you made.
+
+    ``kind`` narrows the search to one of: county, basin, stream, site. If a
+    narrowed search returns nothing, resolve again without ``kind`` to see
+    whether the name matched a different kind.
     """
-    return _read(core.resolve_name, text, limit=limit)
+    return _read(core.resolve_name, text, kind=kind, limit=limit)
 
 
 @server.tool()

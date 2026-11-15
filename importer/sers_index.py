@@ -52,8 +52,10 @@ def _emit(payload: dict[str, Any], *, as_json: bool, key: str | None) -> None:
         if payload.get("truncated"):
             # Keep the note after the rows even when stdout is a pipe.
             sys.stdout.flush()
+            total = payload.get("total", payload.get("exact_total"))
+            shown = payload.get("count", len(rows))
             print(
-                f"\n{payload['count']} of {payload['total']} rows "
+                f"\n{shown} of {total} rows "
                 f"(use --limit/--offset, or --json)",
                 file=sys.stderr,
             )
@@ -112,6 +114,12 @@ def main(argv: list[str] | None = None) -> int:
 
     resolve = cmd("resolve", "Resolve a name to exact values")
     resolve.add_argument("text")
+    resolve.add_argument(
+        "--kind",
+        choices=core.RESOLVE_KINDS,
+        default=None,
+        help="Only resolve one kind of thing",
+    )
     resolve.add_argument("--limit", type=int, default=20)
 
     sites = cmd("sites", "Sites matching a filter")
@@ -187,7 +195,47 @@ def main(argv: list[str] | None = None) -> int:
             key="streams",
         )
     if args.command == "resolve":
-        return read(core.resolve_name, args.text, limit=args.limit, key="matches")
+        try:
+            with core.open_db(args.db) as connection:
+                payload = core.resolve_name(
+                    connection, args.text, kind=args.kind, limit=args.limit
+                )
+        except core.SersError as exc:
+            _emit(
+                {
+                    "error": {
+                        "code": exc.code,
+                        "message": str(exc),
+                        **({"hint": exc.hint} if exc.hint else {}),
+                    }
+                },
+                as_json=as_json,
+                key=None,
+            )
+            return 1
+        if as_json:
+            _emit(payload, as_json=True, key=None)
+            return 0
+        kinds = " ".join(
+            f"{name}={count}" for name, count in payload["kinds"].items() if count
+        )
+        note = (
+            f"exact={payload['exact']}  "
+            f"ambiguous={payload['ambiguous']}  "
+            f"kind={payload['kind'] or 'any'}  "
+            f"{kinds or 'no exact hits'}"
+        )
+        if payload["truncated"]:
+            note += (
+                f"  (showing {len(payload['exact_matches'])}"
+                f" of {payload['exact_total']})"
+            )
+        print(note, file=sys.stderr)
+        print_rows(payload["exact_matches"])
+        if payload["suggestions"]:
+            print("\nsuggestions:")
+            print_rows(payload["suggestions"])
+        return 0
     if args.command == "sites":
         return read(
             core.find_sites,

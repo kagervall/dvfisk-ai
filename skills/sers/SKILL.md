@@ -9,13 +9,16 @@ Lokalt SQLite-index (`data_raw/sers.sqlite3`) med 24 967 lokaler från 1951–20
 plus VIX-detalj som hämtas per huvudavrinningsområde och cachas. Verktygen är
 MCP-verktyg med namnen nedan. Körs de inte, finns CLI-alternativet längst ner.
 
-## Tre regler
+## Fyra regler
 
 1. **Gissa aldrig namn.** Län, vattendrag och avrinningsområden måste stavas som
    i databasen. `resolve_name` ger rätt stavning och det `haro_nr` som behövs.
-2. **Fråga aldrig API:et om ett helt län.** VIX-detaljens minsta skiva är ett
+2. **Ett entydigt svar eller en fråga.** Ger `resolve_name` `ambiguous: true`
+   eller `exact: false` ska du visa alternativen och fråga användaren i stället
+   för att välja själv. Se "När resolve inte ger ett entydigt svar".
+3. **Fråga aldrig API:et om ett helt län.** VIX-detaljens minsta skiva är ett
    avrinningsområde. Hämta det med `hydrate_basin`, fråga sedan lokalt.
-3. **Hämta aldrig om data du redan har.** `find_sites` har fältet `has_detail`.
+4. **Hämta aldrig om data du redan har.** `find_sites` har fältet `has_detail`.
    Är det 1 finns VIX-detaljen redan lokalt.
 
 ## Arbetsflöde
@@ -34,7 +37,7 @@ Det sista steget är det som inte går mot API:et: det filtrerar på vattendrag
 
 | Verktyg | Använd när |
 |---|---|
-| `resolve_name(text)` | Användaren nämner ett län, vattendrag, avrinningsområde eller en lokal. |
+| `resolve_name(text, kind?)` | Användaren nämner ett län, vattendrag, avrinningsområde eller en lokal. |
 | `list_counties()` | Länsnamnet är osäkert. |
 | `list_basins(min_year?)` | Du behöver giltiga `haro_nr` med datatäckning. |
 | `list_streams(lan?, haro_nr?, min_year?)` | Du behöver exakt stavning av ett vattendrag. |
@@ -44,11 +47,57 @@ Det sista steget är det som inte går mot API:et: det filtrerar på vattendrag
 | `vix_series(...)` | Hämtad data finns; du vill ha raderna. |
 | `snapshot_info()` | Du behöver veta hur gammal datan är. |
 
+## När resolve inte ger ett entydigt svar
+
+`resolve_name` svarar med `exact`, `exact_total`, `kinds`, `suggestions`,
+`truncated` och `ambiguous`. Läs dem innan du går vidare:
+
+| Svar | Betydelse | Gör |
+|---|---|---|
+| `exact: true`, `ambiguous: false` | Ett entydigt svar | Fortsätt. Upprepa namnet och `haro_nr`/`lokal_id` i svaret. |
+| `exact: true`, `ambiguous: true` | Flera olika platser heter samma sak | Visa kandidaterna och fråga vilken som avses. |
+| `exact: false` med `suggestions` | Ingen exakt träff, men nära namn | Föreslå stavningarna och fråga vilken som avses. |
+| `exact: false` utan `suggestions` | Namnet finns inte i datan | Säg det rakt ut. Föreslå `list_streams`/`list_counties`, eller `find_sites` med ett bredare filter. |
+
+Så här frågar du:
+
+* Numrerad lista, högst fem rader, som går att svara på med en siffra. En rad
+  per kandidat: namn — typ — län — `haro_nr` — `lokal_id`/`provplats_id` —
+  årtal eller antal lokaler.
+* Säg vad som skiljer kandidaterna åt (län, vattendrag, årtal), inte bara att
+  det finns flera.
+* **Hämta inget förrän valet är gjort.** `hydrate_basin` är en nätverkshämtning
+  per avrinningsområde — fel val kostar tid och ger fel svar.
+* `truncated: true` betyder att `exact_matches` är kapad. Säg att det finns
+  fler, och smalna av med `kind` (`county`/`basin`/`stream`/`site`) eller ett
+  annat filter i stället för att lista allt.
+* Noll träffar med `kind` betyder inte att namnet är okänt. Kör om utan `kind`
+  och titta på `kinds` — namnet kan finnas som en annan typ.
+
+**Undantag — när du får anta.** Du får gå vidare utan att fråga bara om alla
+kandidater ger samma svar i varje värde som svaret beror på (till exempel samma
+`haro_nr` eller samma `lokal_id`). Skriv då ut antagandet i svaret: "Jag tolkar
+X som Y (haro_nr Z); säg till om du menade den andra."
+
+Vanliga fällor:
+
+* `Fräkenbäcken` finns bara som **lokal**, i två olika avrinningsområden
+  (Klammaälven/Värmland och Tryssjöbäcken/Västerbotten). Det finns inget
+  vattendrag med namnet, så `kind="stream"` ger noll träffar.
+* `Mynningen` är ett vanligt lokalnamn — över hundra lokaler i landet. Fråga
+  alltid efter län eller vattendrag.
+* `Rickleån` är både avrinningsområde och vattendrag med samma `haro_nr`. Det är
+  **inte** tvetydigt: `ambiguous: false`, ett svar.
+* Ett namn som stavas nästan rätt (`Rickleåm`) ger `exact: false` och förslag.
+  Rätta stavningen först, sök sedan igen.
+
 ## Svar och fel
 
 Varje svar slutar med `data_version` (`built_at`, `source_sha256`,
 `schema_version`). Listor har `total`, `count`, `offset`, `truncated`. Är
 `truncated` sant: bläddra med `offset` — höj inte `limit` blint, taket är 1000.
+`resolve_name` har en egen form (`exact`, `exact_total`, `kinds`, `ambiguous`)
+och är inte en lista; se avsnittet ovan.
 
 Fel kommer som `{"error": {"code", "message", "hint"}}` i stället för att kasta.
 `hint` innehåller ofta rätt värde att prova. Koder: `invalid_filter`,
@@ -70,7 +119,8 @@ Samma fem klasser, två kodningar:
 
 ## Recept: årsserie för utvalda lokaler
 
-1. `resolve_name("<vattendrag>")` → välj rätt `haro_nr`.
+1. `resolve_name("<vattendrag>")` → välj rätt `haro_nr`. Är svaret tvetydigt:
+   fråga först (se "När resolve inte ger ett entydigt svar").
 2. `find_sites(vattendrag="<vattendrag>")` → välj lokaler på `lokal` /
    `provplats_id`. Notera `last_year` per lokal.
 3. `hydrate_basin(haro_nr)` om någon lokal har `has_detail: 0`.
