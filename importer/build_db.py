@@ -43,7 +43,7 @@ COUNTIES_NAME = "sers_lan.json"
 BASINS_NAME = "sers_huvudavrinningsomraden.json"
 DB_NAME = "sers.sqlite3"
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 # The five VIX status classes used by SERS, corresponding to the Water
 # Framework Directive status classes. Kept as a table so a correction is a
@@ -151,6 +151,67 @@ SELECT s.lan, s.vattendrag, sp.species, COUNT(*) AS n_sites
 FROM site_species sp
 JOIN site s ON s.lokal_id = sp.lokal_id
 GROUP BY s.lan, s.vattendrag, sp.species;
+
+-- ---------------------------------------------------------------------------
+-- Per-basin VIX detail, hydrated on demand by sers_core.hydrate_basin().
+--
+-- The aggregated snapshot above knows only one VIX value per site, the latest
+-- one. The detail endpoint reports every sampling occasion, which is what
+-- time-series questions need. It has no natural key: across the 10,484 rows of
+-- the largest basin, (provplats_id, fiskedatum, lokalnr, metod, syfte) still
+-- repeats 15 times, and 162 rows have no provplats_id at all. So rows get a
+-- synthetic id plus a content hash of the full API row, and duplicates are
+-- rejected rather than silently merged.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE vix_cache (
+    haro_nr    INTEGER PRIMARY KEY REFERENCES drainage_basin(haro_nr),
+    fetched_at TEXT    NOT NULL,
+    status     TEXT    NOT NULL,
+    n_rows     INTEGER NOT NULL,
+    min_year   INTEGER,
+    max_year   INTEGER,
+    sha256     TEXT    NOT NULL
+);
+
+CREATE TABLE vix_sampling (
+    row_id         INTEGER PRIMARY KEY,
+    haro_nr        INTEGER NOT NULL REFERENCES drainage_basin(haro_nr),
+    content_hash   TEXT    NOT NULL,
+    provplats_id   INTEGER,
+    fiskedatum     TEXT    NOT NULL,
+    year           INTEGER,
+    month          INTEGER,
+    lokalnr        TEXT,
+    vattendrag     TEXT,
+    lokal          TEXT,
+    kommun         TEXT,
+    lan            TEXT,
+    vix            REAL,
+    vix_klass      INTEGER CHECK (vix_klass BETWEEN 1 AND 5),
+    artantal       REAL,
+    trout0         REAL,
+    trout          REAL,
+    trout_total    REAL,
+    salmon0        REAL,
+    salmon         REAL,
+    salmon_total   REAL,
+    grayling0      REAL,
+    grayling       REAL,
+    grayling_total REAL,
+    method         TEXT,
+    purpose        TEXT,
+    area           REAL,
+    width          REAL,
+    length         REAL,
+    water_temp     REAL,
+    UNIQUE (haro_nr, content_hash)
+);
+
+CREATE INDEX idx_vix_provplats ON vix_sampling(provplats_id);
+CREATE INDEX idx_vix_lokalnr   ON vix_sampling(lokalnr);
+CREATE INDEX idx_vix_year      ON vix_sampling(year);
+CREATE INDEX idx_vix_stream    ON vix_sampling(vattendrag);
 """
 
 
@@ -315,6 +376,7 @@ def build_database(
     basins: list[dict],
     db_path: Path,
     source_sha: str,
+    snapshot_fetched_at: str | None = None,
 ) -> None:
     sites, years, species = build_rows(report)
 
@@ -387,6 +449,7 @@ def build_database(
                 ("schema_version", SCHEMA_VERSION),
                 ("source", f"DVFisk API {REPORT_NAME}"),
                 ("source_sha256", source_sha),
+                ("snapshot_fetched_at", snapshot_fetched_at or ""),
                 ("built_at", utc_now()),
                 ("site_count", str(len(sites))),
                 ("site_year_count", str(len(years))),
@@ -403,6 +466,10 @@ def build_database(
             "county": len(county_names),
             "drainage_basin": len(basin_names),
             "vix_class": len(VIX_CLASSES),
+            # Hydrated on demand by sers_core.hydrate_basin(); a fresh build
+            # starts empty and must say so rather than inherit a stale cache.
+            "vix_cache": 0,
+            "vix_sampling": 0,
         }
         for table, expected in checks.items():
             actual = connection.execute(
@@ -415,12 +482,23 @@ def build_database(
     except BaseException:
         connection.close()
         tmp_path.unlink(missing_ok=True)
-        Path(str(tmp_path) + "-journal").unlink(missing_ok=True)
+        for suffix in ("-journal", "-wal", "-shm"):
+            Path(str(tmp_path) + suffix).unlink(missing_ok=True)
         raise
     else:
         connection.close()
 
     os.replace(tmp_path, db_path)
+
+    # WAL lets readers keep working while hydrate_basin() writes. Set it on the
+    # final file rather than the temp file: os.replace() would otherwise move
+    # the mode away along with the temporary -wal/-shm companions.
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        connection.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -469,13 +547,26 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(report, list) or not report:
             raise ValueError(f"{report_path} does not contain a non-empty list")
 
+        snapshot_fetched_at = None
+        if meta_path.exists():
+            snapshot_fetched_at = json.loads(
+                meta_path.read_text(encoding="utf-8")
+            ).get("fetched_at")
+
         counties = load_reference(
             data_dir / COUNTIES_NAME,
             sorted({str(r.get("län") or "").strip() for r in report}),
         )
         basins = load_reference(data_dir / BASINS_NAME, [])
 
-        build_database(report, counties, basins, db_path, source_sha)
+        build_database(
+            report,
+            counties,
+            basins,
+            db_path,
+            source_sha,
+            snapshot_fetched_at,
+        )
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
