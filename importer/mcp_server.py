@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""MCP server exposing the SERS index and VIX hydration to AI agents.
+
+One stdio server, shared by Hermes, opencode, and anything else that speaks
+MCP. All logic lives in :mod:`sers_core`, which the CLI (:mod:`sers_index`)
+uses too, so the two surfaces cannot drift.
+
+Design rules that matter when several agents run at once:
+
+* **Stateless.** No session state; every argument arrives with the call.
+* **Connection per call.** A long-lived handle would keep reading the old
+  inode after ``build_db.py`` replaces the database file.
+* **Bounded output.** Every list carries ``total`` and ``truncated``.
+* **Stable errors.** Failures return ``{"error": {code, message, hint}}``
+  instead of raising, so an agent can recover without guessing.
+* **stdout is the protocol.** Log to stderr only.
+
+Environment:
+    SERS_DB             database path (default: <repo>/data_raw/sers.sqlite3)
+    SERS_OFFLINE=1      refuse network fetches; serve cache or fail
+    SERS_ALLOW_REFRESH=1  enable the refresh_snapshot tool
+
+Run:
+    python3 importer/mcp_server.py
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from typing import Any
+
+import sers_core as core
+
+try:
+    from mcp.server.mcpserver import MCPServer
+except ImportError as exc:  # pragma: no cover - dependency hint
+    raise SystemExit(
+        "The MCP SDK is required: pip install 'mcp>=2.3' "
+        f"(import error: {exc})"
+    ) from exc
+
+LOG = logging.getLogger("sers")
+
+
+def _configure_logging() -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("sers-mcp %(levelname)s %(message)s"))
+    LOG.addHandler(handler)
+    LOG.setLevel(logging.INFO)
+    LOG.propagate = False
+
+
+# ---------------------------------------------------------------------------
+# Call plumbing
+# ---------------------------------------------------------------------------
+
+def _envelope(exc: BaseException, code: str | None = None) -> dict[str, Any]:
+    hint = getattr(exc, "hint", None)
+    payload: dict[str, Any] = {
+        "error": {
+            "code": code or getattr(exc, "code", "internal_error"),
+            "message": str(exc),
+        }
+    }
+    if hint:
+        payload["error"]["hint"] = hint
+    return payload
+
+
+def _call(function, *args, **kwargs) -> dict[str, Any]:
+    """Run a core function, converting known failures into an error envelope."""
+    try:
+        return function(*args, **kwargs)
+    except core.SersError as exc:
+        LOG.warning("%s failed: %s", function.__name__, exc)
+        return _envelope(exc)
+    except Exception as exc:  # pragma: no cover - defensive
+        LOG.exception("unexpected failure in %s", function.__name__)
+        return _envelope(exc, code="internal_error")
+
+
+def _read(function, *args, **kwargs) -> dict[str, Any]:
+    """Run a read-only core function against a fresh connection."""
+    try:
+        with core.open_db() as connection:
+            return _call(function, connection, *args, **kwargs)
+    except core.SersError as exc:
+        LOG.warning("cannot open database: %s", exc)
+        return _envelope(exc)
+
+
+# ---------------------------------------------------------------------------
+# Server
+# ---------------------------------------------------------------------------
+
+server = MCPServer(
+    name="sers",
+    title="SERS elfish index",
+    version="1.0.0",
+    instructions=(
+        "Swedish electrofishing (SERS) data from SLU DVFisk. Start with "
+        "resolve_name() when the user names a county, watercourse, or basin, "
+        "then find_sites() to get lokal_id/provplats_id values. VIX time "
+        "series need hydrate_basin(haro_nr) once per basin; afterwards "
+        "vix_series() answers from the local index without touching the "
+        "network. Every response carries a data_version block so you can tell "
+        "whether two answers came from the same snapshot. Read the "
+        "sers://guide resource before building a multi-step analysis."
+    ),
+)
+
+
+@server.tool()
+def snapshot_info() -> dict[str, Any]:
+    """Age, hash, and row counts of the local index, plus which basins have
+    hydrated VIX detail. Call this first when the user asks whether the data is
+    current."""
+    return _read(core.snapshot_info)
+
+
+@server.tool()
+def resolve_name(text: str, limit: int = 20) -> dict[str, Any]:
+    """Resolve a name the user typed to exact database values.
+
+    Matches counties, drainage basins, watercourses, and sites. Use this
+    before any other filter tool: county spellings and watercourse names must
+    match the database exactly, and this returns the haro_nr codes that
+    hydrate_basin() and find_sites() need.
+    """
+    return _read(core.resolve_name, text, limit=limit)
+
+
+@server.tool()
+def list_counties() -> dict[str, Any]:
+    """All counties with site counts and year ranges. Cheap; safe to call
+    first when the user's county name is uncertain."""
+    return _read(core.list_counties)
+
+
+@server.tool()
+def list_basins(min_year: int | None = None) -> dict[str, Any]:
+    """All main drainage basins (haro_nr) with site counts, optionally only
+    those with data at or after min_year. The haro_nr values are what
+    hydrate_basin() takes."""
+    return _read(core.list_basins, min_year=min_year)
+
+
+@server.tool()
+def list_streams(
+    lan: str | None = None,
+    haro_nr: int | None = None,
+    min_year: int | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Watercourses, optionally filtered by county and/or basin. Each row has
+    the exact spelling to pass to find_sites(vattendrag=...)."""
+    return _read(
+        core.list_streams,
+        lan=lan,
+        haro_nr=haro_nr,
+        min_year=min_year,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@server.tool()
+def find_sites(
+    lan: str | None = None,
+    haro_nr: int | None = None,
+    vattendrag: str | None = None,
+    species: str | None = None,
+    min_year: int | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Find sampling sites and return lokal_id plus provplats_id.
+
+    This is the entry point for "which lokal_id applies to this county,
+    watercourse, basin?". `has_detail` says whether hydrated VIX detail exists
+    for the site, so you know whether vix_series() can answer without a
+    hydrate_basin() call. Results are bounded; check `total` and `truncated`
+    and page with `offset` rather than raising `limit` blindly.
+    """
+    return _read(
+        core.find_sites,
+        lan=lan,
+        haro_nr=haro_nr,
+        vattendrag=vattendrag,
+        species=species,
+        min_year=min_year,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@server.tool()
+def get_site(
+    lokal_id: str | None = None,
+    provplats_id: int | None = None,
+) -> dict[str, Any]:
+    """Everything recorded for one site: identity, coordinates, fishing years,
+    species list, latest VIX value and class, and any hydrated per-occasion
+    VIX detail. Pass exactly one of lokal_id or provplats_id."""
+    return _read(core.get_site, lokal_id=lokal_id, provplats_id=provplats_id)
+
+
+@server.tool()
+def hydrate_basin(haro_nr: int, force: bool = False) -> dict[str, Any]:
+    """Fetch every VIX sampling occasion for one drainage basin into the local
+    index. Takes 0.2 s for a small basin and up to ~30 s for the largest, then
+    is cached. Returns row counts and year range, never the rows themselves --
+    query them with vix_series(). Safe to call repeatedly; a fresh cache is
+    returned without a network call unless force=True. Concurrent calls for the
+    same basin wait on a lock instead of downloading twice."""
+    return _call(core.hydrate_basin, haro_nr, force=force)
+
+
+@server.tool()
+def vix_series(
+    provplats_id: int | None = None,
+    lokal_id: str | None = None,
+    vattendrag: str | None = None,
+    haro_nr: int | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Per-occasion VIX detail from the local index: one row per sampling
+    event with VIX value, status class, fish counts, and physical variables.
+    Filter by site (preferred), watercourse, or basin, optionally by year
+    range. Requires hydrate_basin() for the basin first; the response's
+    `cache` block shows what has been hydrated."""
+    return _read(
+        core.vix_series,
+        provplats_id=provplats_id,
+        lokal_id=lokal_id,
+        vattendrag=vattendrag,
+        haro_nr=haro_nr,
+        min_year=min_year,
+        max_year=max_year,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@server.tool()
+def refresh_snapshot() -> dict[str, Any]:
+    """Refetch the aggregated snapshot from DVFisk and rebuild the local index.
+    Administrative and therefore disabled unless SERS_ALLOW_REFRESH=1 is set in
+    the server environment. Hydrated VIX detail is dropped by a rebuild; it is
+    refetched per basin on demand."""
+    if os.environ.get("SERS_ALLOW_REFRESH", "").lower() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return {
+            "error": {
+                "code": "forbidden",
+                "message": "refresh_snapshot is disabled in this server",
+                "hint": "start the server with SERS_ALLOW_REFRESH=1, or run "
+                "importer/fetch_sers.py and importer/build_db.py --rebuild",
+            }
+        }
+    return _call(core.refresh_snapshot)
+
+
+# ---------------------------------------------------------------------------
+# Resources: read on demand instead of bloating every tool description
+# ---------------------------------------------------------------------------
+
+@server.resource("sers://snapshot", mime_type="application/json")
+def snapshot_resource() -> str:
+    """Current snapshot metadata as JSON."""
+    return json.dumps(_read(core.snapshot_info), ensure_ascii=False, indent=2)
+
+
+@server.resource("sers://schema", mime_type="text/markdown")
+def schema_resource() -> str:
+    """Table and column reference for the local index."""
+    path = core.repo_root() / "docs" / "database.md"
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    return "# SERS schema\n\nSee docs/database.md in the repository.\n"
+
+
+@server.resource("sers://guide", mime_type="text/markdown")
+def guide_resource() -> str:
+    """Workflow guide: how to combine the local index with VIX hydration."""
+    path = core.repo_root() / "docs" / "agents.md"
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    return "# SERS agent guide\n\nSee docs/agents.md in the repository.\n"
+
+
+def main() -> int:
+    _configure_logging()
+    LOG.info(
+        "starting; db=%s offline=%s",
+        core.default_db_path(),
+        core.offline(),
+    )
+    try:
+        server.run(transport="stdio")
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

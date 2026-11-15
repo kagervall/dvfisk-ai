@@ -6,13 +6,20 @@ JSON snapshot and is not the system of record — the API is.
 
 The index exists to make further API calls cheap. The VIX detail endpoint has
 no site or stream filter, so the smallest useful slice is a drainage basin:
-one basin is roughly 165 KB / 0.2 s, while the full report is roughly 360 MB /
-100 s. Query the index to choose `haroNr` values, then fetch only those.
+the smallest basin is roughly 165 KB / 0.2 s, the largest 42 MB / 7 s, while
+the full report is roughly 360 MB / 100 s. Query the index to choose `haroNr`
+values, then hydrate only those into `vix_sampling` (see
+[`agents.md`](agents.md)).
 
-- **Database file:** `data_raw/sers.sqlite3` (gitignored, ~20 MB)
-- **Schema version:** 1
+- **Database file:** `data_raw/sers.sqlite3` (gitignored, ~20 MB, plus
+  hydrated VIX detail)
+- **Schema version:** 2
 - **Built from:** `data_raw/sers_aggregerad_rapport.json`
-- **Upstream endpoint:** `GET https://dvfisk.slu.se/api/V1/sers/data-aggregerad/rapport`
+- **Upstream endpoints:**
+  `GET https://dvfisk.slu.se/api/V1/sers/data-aggregerad/rapport` (aggregated
+  snapshot) and `GET https://dvfisk.slu.se/api/V1/sers/data-vix/rapport` (per
+  basin VIX detail, hydrated on demand)
+- **Journal mode:** WAL, so readers keep working while hydration writes
 
 ## Quick start
 
@@ -20,9 +27,14 @@ one basin is roughly 165 KB / 0.2 s, while the full report is roughly 360 MB /
 python3 importer/fetch_sers.py          # snapshot -> data_raw/*.json
 python3 importer/build_db.py            # snapshot -> data_raw/sers.sqlite3
 
-python3 importer/sers_index.py summary
-python3 importer/sers_index.py plan --min-year 2025 --limit 10
+python3 importer/sers_index.py info
+python3 importer/sers_index.py plan --limit 10
+python3 importer/sers_index.py hydrate 79080      # fetch one basin's VIX detail
+python3 importer/sers_index.py vix --basin 79080 --from-year 2020
 ```
+
+Agents use the same queries through the MCP server; see
+[`agents.md`](agents.md).
 
 Any SQLite client works:
 
@@ -52,6 +64,10 @@ after every row count check passes; a failed build leaves no partial database.
 | Build from a different snapshot | `python3 importer/build_db.py --data-dir <dir> --db <path>` |
 
 `build_db.py` refuses to overwrite an existing database without `--rebuild`.
+A rebuild replaces the whole file, so hydrated VIX detail is dropped and is
+refetched per basin on demand. Rebuilding while a server is running is safe:
+readers open the database per call and therefore see the new file on their next
+query.
 
 ## Grain
 
@@ -63,11 +79,13 @@ gives three tables at different grains:
 | `site` | one row per site (`lokal_id`) | 24,967 |
 | `site_year` | one row per site **and sampled year** | 89,496 |
 | `site_species` | one row per site **and recorded species** | 78,438 |
+| `vix_sampling` | one row per sampling occasion, per hydrated basin | 0 until hydrated |
 
 ```
 county 1──n site 1──n site_year
                1──n site_species
 drainage_basin 1──n site
+              1──n vix_sampling ── (provplats_id) ── site
 vix_class 1──n site            (latest_vix_class)
 ```
 
@@ -176,13 +194,72 @@ Key/value provenance for the build.
 
 | Key | Example |
 |---|---|
-| `schema_version` | `1` |
+| `schema_version` | `2` |
 | `source` | `DVFisk API sers_aggregerad_rapport.json` |
 | `source_sha256` | `14b8f699…` |
-| `built_at` | `2026-11-14T19:17:51Z` |
+| `snapshot_fetched_at` | `2026-11-14T19:17:50Z` |
+| `built_at` | `2026-11-15T13:57:20Z` |
 | `site_count` | `24967` |
 | `site_year_count` | `89496` |
 | `site_species_count` | `78438` |
+
+`snapshot_fetched_at` is copied from the fetch sidecar and answers "how old is
+the data?" without inspecting the JSON file. `built_at` answers "when was this
+database last written?" — they differ when a snapshot is rebuilt unchanged.
+
+### `vix_cache`
+
+One row per drainage basin whose VIX detail has been hydrated. Written by
+`sers_core.hydrate_basin()`; empty in a fresh build.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `haro_nr` | INTEGER **PK** → `drainage_basin.haro_nr` | Basin. |
+| `fetched_at` | TEXT | When the detail payload was retrieved (UTC, ISO 8601). |
+| `status` | TEXT | `ok` on success. |
+| `n_rows` | INTEGER | Rows stored for the basin. |
+| `min_year`, `max_year` | INTEGER | Coverage of the stored rows. |
+| `sha256` | TEXT | Digest of the sorted per-row content hashes, so two hydrations of the same basin are comparable. |
+
+Cache reuse depends on `fetched_at`: a basin younger than
+`DEFAULT_VIX_MAX_AGE_HOURS` (168 h) is served without a network call unless
+`force` is set.
+
+### `vix_sampling`
+
+Per-occasion VIX detail, the per-year data the aggregated snapshot cannot
+provide. Populated only for hydrated basins.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `row_id` | INTEGER **PK** | Synthetic id. |
+| `haro_nr` | INTEGER → `drainage_basin.haro_nr` | Basin the row was fetched under. |
+| `content_hash` | TEXT | SHA-256 of the full API row. |
+| `provplats_id` | INTEGER | `provplatsID`; joins to `site.provplats_id`. **Null for 162 of 10,484 rows in the largest basin.** |
+| `fiskedatum` | TEXT `YYYYMMDD` | Sampling date, as the API sends it. |
+| `year`, `month` | INTEGER | Derived from `fiskedatum`. |
+| `lokalnr` | TEXT | Local site number within the watercourse. Often empty. |
+| `vattendrag`, `lokal`, `kommun`, `lan` | TEXT | Names as reported at sampling time. |
+| `vix` | REAL | VIX index. |
+| `vix_klass` | INTEGER 1–5 | Detail endpoint's status class: 1 Hög, 2 God, 3 Måttlig, 4 Otillräcklig, 5 Dålig. |
+| `artantal` | REAL | Number of species caught. |
+| `trout0`, `trout`, `trout_total` | REAL | Trout densities: age 0, older, total. From `öring0`, `öring`, `öringtot`. |
+| `salmon0`, `salmon`, `salmon_total` | REAL | Salmon, same three. |
+| `grayling0`, `grayling`, `grayling_total` | REAL | Grayling, same three. |
+| `method` | TEXT | `Kvant`, `Kval` … (`metod`). |
+| `purpose` | TEXT | `Rmö`, `Rmo`, … (`syfte`). |
+| `area`, `width`, `length`, `water_temp` | REAL | `area`, `bredd`, `langd`, `vattente`. |
+
+Unique on `(haro_nr, content_hash)`. There is **no natural key**: across the
+10,484 rows of basin 108000, even
+`(provplats_id, fiskedatum, lokalnr, metod, syfte)` leaves 15 duplicates, while
+every full row is distinct. A natural-key upsert would silently drop rows, so
+duplicates are rejected by the content hash instead.
+
+Refresh replaces the basin atomically: `DELETE WHERE haro_nr = ?` then insert,
+in one `BEGIN IMMEDIATE` transaction, behind a per-basin file lock
+(`data_raw/locks/vix-<haro_nr>.lock`). Two processes hydrating the same basin
+produce one download; the second waits and then reads the cache.
 
 ## Views
 
@@ -244,6 +321,33 @@ limit 5;
 | `allaVIX` | `site.alla_vix_raw` + `n_vix_values` |
 | `url` | `site.url` |
 
+## VIX detail versus the aggregated snapshot
+
+The two sources overlap but are not interchangeable:
+
+| Question | Answer from |
+|---|---|
+| Which sites exist, their coordinates, species, density bounds | `site` (snapshot) |
+| Which years were sampled at a site | `site_year` (snapshot) |
+| The site's most recent VIX value and class | `site.latest_vix_value` (snapshot) |
+| VIX, class, species count, and fish densities **per year** | `vix_sampling` (hydrated detail) |
+
+`vix_sampling.vix_klass` is an integer 1–5 while `site.latest_vix_class` is a
+letter. They were verified against overlapping sites: `2` ↔ `G` (God),
+`5` ↔ `D` (Dålig). Never join the two on the class column; translate first.
+
+`hydrate_basin()` fetches one basin and stores the curated columns only — 29 of
+the endpoint's 244. The rest of the row is stable and refetchable, and storing
+it would roughly double the database for data no query needs.
+
+Measured payload sizes, for planning:
+
+| Basin | JSON | Rows | Fetch time |
+|---|---:|---:|---:|
+| 79080 (Mellan Bruatorpsån och Lyckebyån) | 165 KB | 41 | 0.2 s |
+| 32000 (Lögdeälven) | 8.8 MB | 2,193 | 0.7 s |
+| 108000 (Göta älv) | 42 MB | 10,484 | 6.6 s |
+
 ## Known limitations
 
 These are properties of the source endpoint, not of the build.
@@ -257,8 +361,8 @@ Per-year species exist only in the VIX detail endpoint.
 computed VIX index, but the count does not match the year count for 1,748
 sites (and is never larger than the occasion count). Positional attribution
 would invent data, so only the raw string and its length are stored. For
-per-year VIX, fetch `sers/data-vix/rapport` by `haroNr` and join on
-`provplatsID = site.provplats_id`.
+per-year VIX, hydrate the basin and read `vix_sampling`, which carries the
+date for every occasion.
 
 **`n_occasions` is not `n_years`.** 655 sites were visited more than once in
 a year. `antalFisken` counts occasions and is always ≥ `n_years`.
@@ -266,6 +370,17 @@ a year. `antalFisken` counts occasions and is always ≥ `n_years`.
 **916 sites have no `provplats_id`.** They cannot be joined to VIX detail.
 They are not the same set as the 1,123 sites without a VIX value: 562 sites
 have an ID but no VIX value, and 561 have neither.
+
+**Some VIX detail rows cannot be joined to a site.** 162 of the 10,484 rows in
+basin 108000 have no `provplatsID`. They are stored — dropping them would lose
+real sampling occasions — and can be reached by basin, watercourse, or year,
+but not by `lokal_id`.
+
+**A site can appear under more than one basin.** `site.haro_nr` is the main
+drainage basin (`hflodomr`); `vix_sampling.haro_nr` is the basin a row was
+fetched under. They agree for the same site, but a watercourse that crosses a
+basin boundary is split across `haroNr` values, so a name lookup can return
+several basins. `resolve_name()` shows all of them.
 
 **`lokal_id` is a record ID, not a permanent physical identity.** It is
 coordinate-derived. If a site is re-surveyed with corrected coordinates, a new
@@ -333,14 +448,22 @@ Sites that can be joined to VIX detail:
 select count(*) from site where provplats_id is not null;  -- 24,051
 ```
 
-## Planned extension: VIX detail
+Per-year VIX for one site, after `hydrate_basin`:
 
-The per-occasion dataset is not loaded. When it is, it should arrive as a
-separate table joined on `provplats_id`, keeping this database rebuildable
-from two independent snapshots:
-
+```sql
+select v.year, v.fiskedatum, v.vix, v.vix_klass, v.artantal,
+       v.trout0, v.trout, v.trout_total
+from vix_sampling v
+join site s on s.provplats_id = v.provplats_id
+where s.lokal_id = '624377-151450'
+order by v.year, v.fiskedatum;
 ```
-site 1──n vix_sampling      (provplats_id, year, month, vix, vix_class, …)
-```
 
-Fetch it per basin with `sers_index.py plan`, never as the full 360 MB dump.
+Which basins are hydrated:
+
+```sql
+select v.haro_nr, b.name, v.fetched_at, v.n_rows, v.min_year, v.max_year
+from vix_cache v
+join drainage_basin b using (haro_nr)
+order by v.fetched_at desc;
+```

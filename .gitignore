@@ -10,3 +10,6 @@ __pycache__/
 
 # Legacy generated CSV (replaced by data_raw/sers_aggregerad_rapport.json)
 importer/report.csv
+
+# Local virtualenv used to test the MCP server
+.venv/

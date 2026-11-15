@@ -1,0 +1,214 @@
+# Using SERS from an AI agent
+
+The SERS index is exposed two ways over the same code path
+(`importer/sers_core.py`):
+
+| Surface | For | Entry point |
+|---|---|---|
+| MCP server (stdio) | Hermes, opencode, any MCP client | `importer/mcp_server.py` |
+| CLI | Humans, and agents that can only run shell commands | `importer/sers_index.py` |
+
+They return the same JSON, so an answer produced through MCP and an answer
+produced through the CLI cannot disagree.
+
+## The one idea: resolve locally, hydrate once, query locally
+
+```
+user question
+   │
+   ├─ resolve_name("Rickleån")          → county / basin / stream / site, exactly spelled
+   ├─ find_sites(vattendrag="Rickleån") → lokal_id + provplats_id + has_detail
+   ├─ hydrate_basin(24000)              → one API fetch, cached forever (per basin)
+   └─ vix_series(lokal_id=…)            → per-year VIX, from SQLite, milliseconds
+```
+
+Three rules follow from this:
+
+1. **Never guess a name.** County spellings, watercourse names, and basin codes
+   must match the database. `resolve_name` returns what exists, plus the
+   `haro_nr` the other tools need. A misspelling comes back as an error with
+   suggestions, not as an empty result.
+2. **Never ask the API for a whole county or the whole country.** The VIX
+   detail endpoint's smallest slice is a basin. Hydrate that basin, then query
+   locally as often as you like.
+3. **Never re-download to answer a new question.** If `find_sites` reports
+   `has_detail: 1`, the data is already local.
+
+## Tools
+
+| Tool | Use it when |
+|---|---|
+| `snapshot_info()` | You need to know how old the data is, or which basins are hydrated. |
+| `resolve_name(text)` | The user names a county, watercourse, basin, or site. |
+| `list_counties()` | The county name is uncertain and you want the full list. |
+| `list_basins(min_year?)` | You want valid `haro_nr` values with data coverage. |
+| `list_streams(lan?, haro_nr?, min_year?)` | You need the exact spelling of a watercourse. |
+| `find_sites(lan?, haro_nr?, vattendrag?, species?, min_year?)` | **The lokal_id / provplats_id lookup.** |
+| `get_site(lokal_id? / provplats_id?)` | Everything about one site, including any hydrated detail. |
+| `hydrate_basin(haro_nr, force?)` | You need per-year VIX and the basin is not hydrated. |
+| `vix_series(...)` | You have hydrated data and want the per-occasion rows. |
+| `refresh_snapshot()` | Administrative; disabled unless the server sets `SERS_ALLOW_REFRESH=1`. |
+
+Resources, for the schema and conventions rather than tool output:
+
+- `sers://snapshot` — current metadata as JSON
+- `sers://schema` — `docs/database.md`
+- `sers://guide` — this document
+
+## Response shape
+
+Every successful response ends with a provenance block:
+
+```json
+"data_version": {
+  "built_at": "2026-11-15T13:57:20Z",
+  "source_sha256": "14b8f699b90e",
+  "schema_version": "2"
+}
+```
+
+Lists carry `total`, `count`, `offset`, and `truncated`. When `truncated` is
+true, page with `offset` — do not raise `limit` until the result stops being
+truncated, because `limit` is capped at 1000.
+
+Failures return an error envelope instead of throwing:
+
+```json
+{
+  "error": {
+    "code": "invalid_filter",
+    "message": "unknown county: 'Blekninge'",
+    "hint": "try one of: Blekinge"
+  }
+}
+```
+
+Codes: `invalid_filter`, `not_found`, `unavailable`, `api_unavailable`,
+`forbidden`, `internal_error`. A `hint` is present when the server knows a
+better value to try.
+
+## Worked example
+
+"Which sites in Rickleån have VIX data, and what did the VIX look like after
+2015?"
+
+```
+resolve_name("Rickleån")
+  → stream Rickleån, Västerbotten, haro_nr 24000, 19 sites
+
+find_sites(vattendrag="Rickleån")
+  → 19 sites, each with lokal_id, provplats_id, last_year, has_detail
+
+hydrate_basin(24000)
+  → n_rows, min_year, max_year, cached: false      (~1–2 s)
+
+vix_series(vattendrag="Rickleån", min_year=2016)
+  → per-occasion rows: year, fiskedatum, vix, vix_klass, trout0, trout, …
+```
+
+The fourth call is the one that would be impossible against the API alone: it
+filters by watercourse across the whole basin, which the detail endpoint does
+not support.
+
+## VIX classes
+
+Two encodings for the same five Water Framework Directive classes:
+
+| Detail (`vix_klass`) | Aggregated (`latest_vix_class`) | Label |
+|---:|---|---|
+| 1 | `H` | Hög |
+| 2 | `G` | God |
+| 3 | `M` | Måttlig |
+| 4 | `O` | Otillräcklig |
+| 5 | `D` | Dålig |
+
+`vix_series` adds `vix_class_label` so you do not have to map it yourself.
+
+## Registration
+
+### opencode
+
+V2 puts servers under `mcp.servers`. Use the CLI so existing config is
+preserved:
+
+```sh
+opencode mcp add sers --global -- /home/anders/Private/Hermes/SERS/importer/run_mcp.sh
+opencode mcp list
+```
+
+The equivalent config, if you prefer to edit it:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "sers": {
+        "type": "local",
+        "command": ["bash", "/home/anders/Private/Hermes/SERS/importer/run_mcp.sh"],
+        "cwd": "/home/anders/Private/Hermes/SERS",
+        "environment": { "SERS_DB": "/home/anders/Private/Hermes/SERS/data_raw/sers.sqlite3" }
+      }
+    }
+  }
+}
+```
+
+`command[0]` must be an executable opencode can find — a relative path such as
+`./importer/run_mcp.sh` is not resolved and fails with `PermissionDenied`. Either
+use `bash` plus a path, as above, or an absolute path to the script.
+
+For a project-local registration, drop `--global` and run it inside the
+project; the server is then written to that project's `opencode.json`. This
+repository ships `.opencode/opencode.json` with `sers` already registered and
+`skills` pointing at `./skills`, so opening the repository is enough.
+
+### Hermes
+
+Hermes loads `SKILL.md` files and MCP servers. The skill lives at
+`skills/sers/SKILL.md` in this repository; the MCP entry is the same
+`python3 …/mcp_server.py` command as above. If Hermes is used without MCP, the
+CLI is a complete substitute:
+
+```sh
+python3 importer/sers_index.py resolve "Rickleån" --json
+python3 importer/sers_index.py sites --vattendrag "Rickleån" --json
+python3 importer/sers_index.py hydrate 24000 --json
+python3 importer/sers_index.py vix --vattendrag "Rickleån" --from-year 2016 --json
+```
+
+Every CLI command accepts `--json` and prints exactly the MCP response.
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SERS_DB` | `<repo>/data_raw/sers.sqlite3` | Database path. Set it if the server runs outside the repo. |
+| `SERS_OFFLINE` | unset | `1` refuses network fetches. `hydrate_basin` then serves cache or returns `api_unavailable`. Local queries always work. |
+| `SERS_ALLOW_REFRESH` | unset | `1` enables `refresh_snapshot`. Leave unset so an agent cannot rebuild the index mid-analysis. |
+
+## Multiple agents at once
+
+The server is stateless and safe to run once per agent:
+
+- **Reads** open the database read-only, per call. A rebuild by
+  `build_db.py` becomes visible on the next query, not on the next restart.
+- **Writes** (hydration) are serialized per basin by a file lock in
+  `data_raw/locks/` plus `BEGIN IMMEDIATE`. Two agents hydrating Göta älv at
+  the same time produce one download; the second waits and reads.
+- **Cache freshness** is 168 hours per basin, so agents share hydration work
+  instead of repeating it. `force=True` refetches immediately.
+- **Concurrency limit** is the API's, not ours: hydration is one request per
+  basin, ~7 s worst case. There is no polling loop to tune.
+
+## Limits worth remembering
+
+- `arter` in the snapshot is a union across all years, so species questions are
+  "ever recorded here" unless answered from `vix_sampling`.
+- 916 sites have no `provplats_id` and cannot be joined to VIX detail; 162
+  detail rows in the largest basin have no `provplats_id` and cannot be joined
+  to a site. Both are documented in [`database.md`](database.md).
+- `lokal_id` is coordinate-derived and can change if a site is re-surveyed with
+  corrected coordinates. Prefer `provplats_id` for a stable identity.
+- The database is a derived artifact. If a number has to be defensible, cite
+  the snapshot hash from `snapshot_info()` and the basin's `fetched_at` from
+  `vix_cache`.
