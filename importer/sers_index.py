@@ -1,221 +1,255 @@
 #!/usr/bin/env python3
-"""Query the local SERS SQLite index built by ``build_db.py``.
+"""Query the local SERS index from a shell.
 
-The index exists to make further API calls cheap. The VIX detail endpoint has
-no site or stream filter, so the smallest useful slice is a drainage basin:
-one basin is ~165 KB / 0.2 s, while the full report is ~360 MB / 100 s. Use
-``plan`` to pick basins, then fetch only those from the API.
+A thin CLI over :mod:`sers_core`, which is also what the MCP server
+(``mcp_server.py``) exposes to agents. Same queries, same JSON, so a shell
+answer and an agent answer cannot disagree.
+
+Every command accepts ``--json``, which prints the exact response the MCP
+tools return instead of tab-separated text. That is the escape hatch for an
+agent that can run commands but has no MCP connection.
 
 Usage:
-    python importer/sers_index.py summary
+    python importer/sers_index.py info
     python importer/sers_index.py counties
     python importer/sers_index.py basins --min-year 2020
     python importer/sers_index.py streams --lan Blekinge
-    python importer/sers_index.py sites --basin 79080
+    python importer/sers_index.py resolve Rickleån
+    python importer/sers_index.py sites --basin 79080 --min-year 2020
+    python importer/sers_index.py site --lokal-id 712567-174556
     python importer/sers_index.py plan --min-year 2020
+    python importer/sers_index.py hydrate 79080
+    python importer/sers_index.py vix --basin 79080 --from-year 2000 --json
+
+Environment:
+    SERS_DB        database path (default: <repo>/data_raw/sers.sqlite3)
+    SERS_OFFLINE=1 refuse network fetches in ``hydrate``
 """
 from __future__ import annotations
 
 import argparse
-import sqlite3
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
-DB_NAME = "sers.sqlite3"
-
-
-def repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
+import sers_core as core
 
 
-def default_db() -> Path:
-    return repo_root() / "data_raw" / DB_NAME
+def _emit(payload: dict[str, Any], *, as_json: bool, key: str | None) -> None:
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    if "error" in payload:
+        error = payload["error"]
+        print(f"error: {error['message']}", file=sys.stderr)
+        if error.get("hint"):
+            print(f"hint:  {error['hint']}", file=sys.stderr)
+        return
+    rows = payload.get(key) if key else None
+    if isinstance(rows, list):
+        print_rows(rows)
+        if payload.get("truncated"):
+            # Keep the note after the rows even when stdout is a pipe.
+            sys.stdout.flush()
+            print(
+                f"\n{payload['count']} of {payload['total']} rows "
+                f"(use --limit/--offset, or --json)",
+                file=sys.stderr,
+            )
+        return
+    for field, value in payload.items():
+        if isinstance(value, (dict, list)):
+            print(f"{field}\t{json.dumps(value, ensure_ascii=False)}")
+        else:
+            print(f"{field}\t{value}")
 
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
-    path = Path(db_path) if db_path else default_db()
-    if not path.exists():
-        raise FileNotFoundError(
-            f"{path} not found; run importer/fetch_sers.py and "
-            "importer/build_db.py first"
-        )
-    connection = sqlite3.connect(path)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA query_only = ON")
-    return connection
-
-
-def summary(connection: sqlite3.Connection) -> dict[str, object]:
-    one = connection.execute(
-        """
-        SELECT COUNT(*)                  AS n_sites,
-               MIN(first_year)           AS first_year,
-               MAX(last_year)            AS last_year,
-               COUNT(DISTINCT lan)       AS n_counties,
-               COUNT(DISTINCT haro_nr)   AS n_basins,
-               COUNT(DISTINCT vattendrag) AS n_streams,
-               SUM(no_catch)             AS n_no_catch,
-               SUM(n_occasions)          AS n_occasions
-        FROM site
-        """
-    ).fetchone()
-    return {
-        **dict(one),
-        "n_species": connection.execute(
-            "SELECT COUNT(DISTINCT species) FROM site_species"
-        ).fetchone()[0],
-        "n_site_years": connection.execute(
-            "SELECT COUNT(*) FROM site_year"
-        ).fetchone()[0],
-    }
-
-
-def counties(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        SELECT s.lan,
-               COUNT(*)                AS n_sites,
-               COUNT(DISTINCT s.vattendrag) AS n_streams,
-               MIN(s.first_year)       AS first_year,
-               MAX(s.last_year)        AS last_year
-        FROM site s
-        GROUP BY s.lan
-        ORDER BY s.lan
-        """
-    ).fetchall()
-
-
-def basins(
-    connection: sqlite3.Connection,
-    min_year: int | None = None,
-) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        SELECT haro_nr, basin_name, n_sites, n_streams, first_year, last_year
-        FROM v_basin_summary
-        WHERE (:min_year IS NULL OR last_year >= :min_year)
-        ORDER BY basin_name
-        """,
-        {"min_year": min_year},
-    ).fetchall()
-
-
-def streams(
-    connection: sqlite3.Connection,
-    lan: str | None = None,
-) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        SELECT lan,
-               vattendrag,
-               COUNT(*)                 AS n_sites,
-               MIN(first_year)          AS first_year,
-               MAX(last_year)           AS last_year
-        FROM site
-        WHERE (:lan IS NULL OR lan = :lan)
-        GROUP BY lan, vattendrag
-        ORDER BY lan, vattendrag
-        """,
-        {"lan": lan},
-    ).fetchall()
-
-
-def sites_for_basin(
-    connection: sqlite3.Connection,
-    haro_nr: int,
-) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        SELECT lokal_id, provplats_id, stations_id, vattendrag, lokal,
-               first_year, last_year, n_occasions, latest_vix_value,
-               latest_vix_class
-        FROM site
-        WHERE haro_nr = ?
-        ORDER BY vattendrag, lokal, lokal_id
-        """,
-        (haro_nr,),
-    ).fetchall()
-
-
-def fetch_plan(
-    connection: sqlite3.Connection,
-    min_year: int | None = None,
-    limit: int | None = None,
-) -> list[sqlite3.Row]:
-    """Basins worth fetching, largest first, with an estimated row count."""
-    return connection.execute(
-        """
-        SELECT s.haro_nr,
-               b.name                    AS basin_name,
-               COUNT(*)                  AS n_sites,
-               SUM(s.n_occasions)        AS est_detail_rows,
-               MAX(s.last_year)          AS last_year
-        FROM site s
-        JOIN drainage_basin b ON b.haro_nr = s.haro_nr
-        WHERE (:min_year IS NULL OR s.last_year >= :min_year)
-        GROUP BY s.haro_nr, b.name
-        ORDER BY est_detail_rows DESC, n_sites DESC
-        LIMIT :limit
-        """,
-        {"min_year": min_year, "limit": limit or -1},
-    ).fetchall()
-
-
-def print_rows(rows: list[sqlite3.Row]) -> None:
+def print_rows(rows: list[dict[str, Any]]) -> None:
     if not rows:
         print("(no rows)")
         return
     columns = list(rows[0].keys())
     print("\t".join(columns))
     for row in rows:
-        print("\t".join(str(row[column]) for column in columns))
+        print("\t".join(str(row.get(column)) for column in columns))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=None, help="Database path")
+    # Shared by the top level and every subcommand so `--json` works on either
+    # side of the command word. SUPPRESS means the subcommand does not reset a
+    # value already parsed at the top level.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--db", type=Path, default=argparse.SUPPRESS, help="Database path"
+    )
+    common.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print the same JSON envelope the MCP tools return",
+    )
+
+    parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("summary", help="Row counts and coverage")
-    sub.add_parser("counties", help="Counties with data")
-    sub.add_parser("basins", help="Drainage basins with data").add_argument(
-        "--min-year", type=int, default=None
-    )
-    streams_parser = sub.add_parser("streams", help="Watercourses")
-    streams_parser.add_argument("--lan", default=None)
-    sites_parser = sub.add_parser("sites", help="Sites within a basin")
-    sites_parser.add_argument("--basin", type=int, required=True, help="haroNr")
-    plan_parser = sub.add_parser(
-        "plan", help="Basins to fetch from the VIX detail endpoint"
-    )
-    plan_parser.add_argument("--min-year", type=int, default=None)
-    plan_parser.add_argument("--limit", type=int, default=None)
+
+    def cmd(name: str, help_text: str) -> argparse.ArgumentParser:
+        return sub.add_parser(name, help=help_text, parents=[common])
+
+    cmd("info", "Snapshot age, hash, and row counts")
+    cmd("summary", "Alias for info")
+    cmd("counties", "Counties with data")
+
+    basins = cmd("basins", "Drainage basins with data")
+    basins.add_argument("--min-year", type=int, default=None)
+
+    streams = cmd("streams", "Watercourses")
+    streams.add_argument("--lan", default=None)
+    streams.add_argument("--basin", type=int, default=None, dest="haro_nr")
+    streams.add_argument("--min-year", type=int, default=None)
+    streams.add_argument("--limit", type=int, default=core.DEFAULT_LIMIT)
+    streams.add_argument("--offset", type=int, default=0)
+
+    resolve = cmd("resolve", "Resolve a name to exact values")
+    resolve.add_argument("text")
+    resolve.add_argument("--limit", type=int, default=20)
+
+    sites = cmd("sites", "Sites matching a filter")
+    sites.add_argument("--lan", default=None)
+    sites.add_argument("--basin", type=int, default=None, dest="haro_nr")
+    sites.add_argument("--vattendrag", default=None)
+    sites.add_argument("--species", default=None)
+    sites.add_argument("--min-year", type=int, default=None)
+    sites.add_argument("--limit", type=int, default=core.DEFAULT_LIMIT)
+    sites.add_argument("--offset", type=int, default=0)
+
+    site = cmd("site", "One site in full")
+    site.add_argument("--lokal-id", default=None)
+    site.add_argument("--provplats-id", type=int, default=None)
+
+    plan = cmd("plan", "Basins ranked by detail size")
+    plan.add_argument("--min-year", type=int, default=None)
+    plan.add_argument("--limit", type=int, default=None)
+
+    hydrate = cmd("hydrate", "Fetch one basin's VIX detail")
+    hydrate.add_argument("haro_nr", type=int)
+    hydrate.add_argument("--force", action="store_true")
+
+    vix = cmd("vix", "Per-occasion VIX detail (local)")
+    vix.add_argument("--basin", type=int, default=None, dest="haro_nr")
+    vix.add_argument("--vattendrag", default=None)
+    vix.add_argument("--lokal-id", default=None)
+    vix.add_argument("--provplats-id", type=int, default=None)
+    vix.add_argument("--from-year", type=int, default=None, dest="min_year")
+    vix.add_argument("--to-year", type=int, default=None, dest="max_year")
+    vix.add_argument("--limit", type=int, default=core.DEFAULT_LIMIT)
+    vix.add_argument("--offset", type=int, default=0)
 
     args = parser.parse_args(argv)
+    args.json = getattr(args, "json", False)
+    args.db = getattr(args, "db", None)
+    as_json = args.json
 
-    try:
-        connection = connect(args.db)
-    except (OSError, sqlite3.Error) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    def read(function, *call_args, key: str | None, **kwargs) -> int:
+        try:
+            with core.open_db(args.db) as connection:
+                payload = function(connection, *call_args, **kwargs)
+        except core.SersError as exc:
+            _emit(
+                {
+                    "error": {
+                        "code": exc.code,
+                        "message": str(exc),
+                        **({"hint": exc.hint} if exc.hint else {}),
+                    }
+                },
+                as_json=as_json,
+                key=None,
+            )
+            return 1
+        _emit(payload, as_json=as_json, key=key)
+        return 0
 
-    try:
-        if args.command == "summary":
-            for key, value in summary(connection).items():
-                print(f"{key}\t{value}")
-        elif args.command == "counties":
-            print_rows(counties(connection))
-        elif args.command == "basins":
-            print_rows(basins(connection, args.min_year))
-        elif args.command == "streams":
-            print_rows(streams(connection, args.lan))
-        elif args.command == "sites":
-            print_rows(sites_for_basin(connection, args.basin))
-        elif args.command == "plan":
-            print_rows(fetch_plan(connection, args.min_year, args.limit))
-    finally:
-        connection.close()
+    if args.command in {"info", "summary"}:
+        return read(core.snapshot_info, key=None)
+    if args.command == "counties":
+        return read(core.list_counties, key="counties")
+    if args.command == "basins":
+        return read(core.list_basins, min_year=args.min_year, key="basins")
+    if args.command == "streams":
+        return read(
+            core.list_streams,
+            lan=args.lan,
+            haro_nr=args.haro_nr,
+            min_year=args.min_year,
+            limit=args.limit,
+            offset=args.offset,
+            key="streams",
+        )
+    if args.command == "resolve":
+        return read(core.resolve_name, args.text, limit=args.limit, key="matches")
+    if args.command == "sites":
+        return read(
+            core.find_sites,
+            lan=args.lan,
+            haro_nr=args.haro_nr,
+            vattendrag=args.vattendrag,
+            species=args.species,
+            min_year=args.min_year,
+            limit=args.limit,
+            offset=args.offset,
+            key="sites",
+        )
+    if args.command == "site":
+        return read(
+            core.get_site,
+            lokal_id=args.lokal_id,
+            provplats_id=args.provplats_id,
+            key=None,
+        )
+    if args.command == "plan":
+        return read(
+            core.fetch_plan,
+            min_year=args.min_year,
+            limit=args.limit,
+            key="basins",
+        )
+    if args.command == "vix":
+        return read(
+            core.vix_series,
+            provplats_id=args.provplats_id,
+            lokal_id=args.lokal_id,
+            vattendrag=args.vattendrag,
+            haro_nr=args.haro_nr,
+            min_year=args.min_year,
+            max_year=args.max_year,
+            limit=args.limit,
+            offset=args.offset,
+            key="rows",
+        )
+    if args.command == "hydrate":
+        try:
+            payload = core.hydrate_basin(
+                args.haro_nr, force=args.force, db_path=args.db
+            )
+        except core.SersError as exc:
+            _emit(
+                {
+                    "error": {
+                        "code": exc.code,
+                        "message": str(exc),
+                        **({"hint": exc.hint} if exc.hint else {}),
+                    }
+                },
+                as_json=as_json,
+                key=None,
+            )
+            return 1
+        _emit(payload, as_json=as_json, key=None)
+        return 0
 
-    return 0
+    parser.error(f"unknown command {args.command!r}")
+    return 2
 
 
 if __name__ == "__main__":
