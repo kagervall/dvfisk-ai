@@ -95,7 +95,7 @@ resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_s
 | `find_sites` | `lokal_id` + `provplats_id` for a län / haroNr / vattendrag |
 | `hydrate_basin` | Fetch once per basin; cached 168 h, shared across agents |
 | `list_vix_fields` | Find any of the 244 VIX detail columns by name, label, or note |
-| `vix_series` | Per-year VIX and fish densities, from SQLite; `fields` widens the row |
+| `vix_series` | Per-year VIX and fish densities, from SQLite; `fields` selects exactly the columns returned |
 | `snapshot_info` | Data age, hash, hydrated basins |
 
 Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,

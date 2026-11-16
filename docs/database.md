@@ -389,8 +389,8 @@ letter. They were verified against overlapping sites: `2` ↔ `G` (God),
 
 `hydrate_basin()` stores **all 244 fields**, not a curated subset, so an agent
 never has to guess whether a column exists. The default output of
-`vix_series()` stays at 27 stable fields to keep responses small; any other
-field is one `fields=[...]` away.
+`vix_series()` stays at 27 stable fields to keep responses small; name any
+other selection in `fields=[...]` (it replaces, not extends, the default).
 
 Measured payload sizes, for planning:
 

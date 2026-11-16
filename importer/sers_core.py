@@ -1320,9 +1320,9 @@ def vix_series(
 ) -> dict[str, Any]:
     """Query hydrated per-occasion VIX detail locally.
 
-    ``fields`` adds any of the 244 detail columns to the default output; see
-    :func:`list_vix_fields` for names. Unknown names are rejected with
-    suggestions rather than silently ignored.
+    ``fields`` replaces the default output with exactly the columns named,
+    from any of the 244; see :func:`list_vix_fields`. Unknown names are
+    rejected with suggestions rather than silently ignored.
     """
     if not _table_exists(connection, "vix_sampling"):
         raise SersUnavailable(

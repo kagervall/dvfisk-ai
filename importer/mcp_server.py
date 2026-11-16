@@ -281,10 +281,10 @@ def vix_series(
     range. Requires hydrate_basin() for the basin first; the response's
     `cache` block shows what has been hydrated.
 
-    The default output is 27 fields. Add any of the 244 detail columns with
-    `fields`, for example fields=["abbor", "gädda", "viXh"]; find names with
-    list_vix_fields(). The response repeats the resolved selection in
-    `fields`."""
+    The default output is 27 fields. `fields` replaces that selection with
+    exactly the columns named, for example fields=["år", "lokal", "abbor",
+    "viXh"]; find names with list_vix_fields(). The response repeats the
+    resolved selection in `fields`."""
     return _read(
         core.vix_series,
         provplats_id=provplats_id,

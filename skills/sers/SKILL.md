@@ -133,9 +133,10 @@ rapporteras som `warnings` i hydrate-svaret i stället för att avbryta hämtnin
 4. `vix_series(lokal_id=..., min_year=..., max_year=...)` per lokal, eller
    `vix_series(vattendrag=...)` en gång och filtrera i efterhand.
 5. Skapa lång CSV: en rad per år och lokal, kolumnerna
-   `år, lokal, öring0, öring, lax0, lax`. Vill du ha fler arter eller index,
-   slå upp namnen med `list_vix_fields(match=...)` och skicka dem i
-   `fields=[...]` — detaljtabellen har 244 kolumner.
+   `år, lokal, öring0, öring, lax0, lax`. `fields=[...]` ersätter
+   standardurvalet med exakt de kolumner du anger, så ta med de du behöver.
+   Slå upp namnen med `list_vix_fields(match=...)` — detaljtabellen har 244
+   kolumner.
 
 **Skapa aldrig år som inte finns i datan.** Saknas ett år för en lokal betyder
 det att lokalen inte fiskades då — `site_year` visar vilka år som faktiskt

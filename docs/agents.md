@@ -176,8 +176,9 @@ vix_series(vattendrag="Rickleån", min_year=2016)
   → per-occasion rows: år, fiskedatum, vix, viX_klass, öring0, öring, …
 ```
 
-The default row is 27 stable fields. The detail table actually has 244: add
-any of them with `fields`, after looking the name up:
+The default row is 27 stable fields. The detail table actually has 244:
+`fields` replaces the default selection with exactly the columns you name,
+after looking them up:
 
 ```
 list_vix_fields(match="täthet")
