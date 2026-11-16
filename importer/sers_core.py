@@ -1175,7 +1175,9 @@ def hydrate_basin(
     """Fetch all VIX detail rows for one basin into SQLite.
 
     A basin is the smallest slice the API offers. Fetching one is idempotent:
-    a fresh cache is returned without a network call unless ``force`` is set.
+    a cache younger than ``max_age_hours`` (168 h by default) is returned
+    without a network call unless ``force`` is set. Without ``force`` the
+    answer can therefore be up to 7 days old.
     """
     with open_db(db_path) as connection:
         _require_basin(connection, haro_nr)

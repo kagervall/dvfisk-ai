@@ -50,7 +50,7 @@ Four rules follow from this:
 | `list_streams(lan?, haro_nr?, min_year?)` | You need the exact spelling of a watercourse. |
 | `find_sites(lan?, haro_nr?, vattendrag?, species?, min_year?)` | **The lokal_id / provplats_id lookup.** |
 | `get_site(lokal_id? / provplats_id?)` | Everything about one site, including any hydrated detail. |
-| `hydrate_basin(haro_nr, force?)` | You need per-year VIX and the basin is not hydrated. |
+| `hydrate_basin(haro_nr, force?)` | You need per-year VIX and the basin is not hydrated. Without `force`, cached data can be up to 7 days old. |
 | `list_vix_fields(match?)` | **The detail-column lookup.** Find a field name before widening a query. |
 | `vix_series(..., fields?)` | You have hydrated data and want the per-occasion rows. |
 | `refresh_snapshot()` | Administrative; disabled unless the server sets `SERS_ALLOW_REFRESH=1`. |
@@ -364,7 +364,9 @@ The server is stateless and safe to run once per agent:
   `data_raw/locks/` plus `BEGIN IMMEDIATE`. Two agents hydrating Göta älv at
   the same time produce one download; the second waits and reads.
 - **Cache freshness** is 168 hours per basin, so agents share hydration work
-  instead of repeating it. `force=True` refetches immediately.
+  instead of repeating it. A normal call can therefore answer with data up to
+  7 days old; `force=True` refetches immediately when the answer must include
+  the latest sampling season.
 - **Concurrency limit** is the API's, not ours: hydration is one request per
   basin, ~7 s worst case. There is no polling loop to tune.
 

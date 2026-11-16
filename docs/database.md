@@ -224,7 +224,9 @@ One row per drainage basin whose VIX detail has been hydrated. Written by
 
 Cache reuse depends on `fetched_at`: a basin younger than
 `DEFAULT_VIX_MAX_AGE_HOURS` (168 h) is served without a network call unless
-`force` is set.
+`force` is set. **Without `force`, a hydration can therefore return data up to
+7 days old.** Pass `force=True` (MCP) or `--force` (CLI) when the answer must
+include the latest sampling season.
 
 ### `vix_sampling`
 

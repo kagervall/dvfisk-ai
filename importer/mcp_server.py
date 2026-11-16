@@ -236,10 +236,12 @@ def get_site(
 def hydrate_basin(haro_nr: int, force: bool = False) -> dict[str, Any]:
     """Fetch every VIX sampling occasion for one drainage basin into the local
     index. Takes 0.2 s for a small basin and up to ~30 s for the largest, then
-    is cached. Returns row counts and year range, never the rows themselves --
-    query them with vix_series(). Safe to call repeatedly; a fresh cache is
-    returned without a network call unless force=True. Concurrent calls for the
-    same basin wait on a lock instead of downloading twice."""
+    is cached for 168 h. Without force=True a cached basin can therefore be up
+    to 7 days old; force=True refetches now. Returns row counts and year range,
+    never the rows themselves -- query them with vix_series(). Safe to call
+    repeatedly; a fresh cache is returned without a network call unless
+    force=True. Concurrent calls for the same basin wait on a lock instead of
+    downloading twice."""
     return _call(core.hydrate_basin, haro_nr, force=force)
 
 

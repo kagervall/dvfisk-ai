@@ -26,12 +26,19 @@ MCP-verktyg med namnen nedan. Körs de inte, finns CLI-alternativet längst ner.
 ```
 resolve_name("Rickleån")              → rätt stavning + haro_nr
 find_sites(vattendrag="Rickleån")     → lokal_id, provplats_id, last_year, has_detail
-hydrate_basin(24000)                  → en hämtning, cachas i 168 h
+hydrate_basin(24000)                  → en hämtning; cachad data kan vara upp till 7 dygn gammal
 vix_series(vattendrag="Rickleån", min_year=2016)  → en rad per fisketillfälle
 ```
 
 Det sista steget är det som inte går mot API:et: det filtrerar på vattendrag
 över hela avrinningsområdet, vilket VIX-endpointen inte kan.
+
+**Färskhet:** `hydrate_basin` återanvänder en cachad hämtning i upp till 168 h
+(7 dygn). Utan `force=True` kan detaljdata alltså vara upp till en vecka
+gammal. Frågar användaren efter senaste säsongen, eller måste svaret spegla
+dagens register, kör `hydrate_basin(haro_nr, force=True)`. `hydrate_basin`-svaret
+säger `cached` och `stale`; `vix_series` har ett `cache`-block med `fetched_at`
+per hämtat avrinningsområde, så du kan redovisa åldern.
 
 ## Verktyg
 
@@ -43,7 +50,7 @@ Det sista steget är det som inte går mot API:et: det filtrerar på vattendrag
 | `list_streams(lan?, haro_nr?, min_year?)` | Du behöver exakt stavning av ett vattendrag. |
 | `find_sites(lan?, haro_nr?, vattendrag?, species?, min_year?)` | **Lokal_id-uppslagningen.** |
 | `get_site(lokal_id? / provplats_id?)` | Allt om en lokal, inklusive hämtad VIX-detalj. |
-| `hydrate_basin(haro_nr, force?)` | Per-år-VIX behövs och avrinningsområdet är inte hämtat. |
+| `hydrate_basin(haro_nr, force?)` | Per-år-VIX behövs och avrinningsområdet är inte hämtat. `force=True` om svaret måste spegla senaste säsongen. |
 | `list_vix_fields(match?)` | Du behöver namnet på en detaljkolumn, t.ex. `abbor` eller `viXh`. |
 | `vix_series(..., fields?)` | Hämtad data finns; du vill ha raderna. |
 | `snapshot_info()` | Du behöver veta hur gammal datan är. |

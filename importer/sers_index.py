@@ -143,7 +143,11 @@ def main(argv: list[str] | None = None) -> int:
 
     hydrate = cmd("hydrate", "Fetch one basin's VIX detail")
     hydrate.add_argument("haro_nr", type=int)
-    hydrate.add_argument("--force", action="store_true")
+    hydrate.add_argument(
+        "--force",
+        action="store_true",
+        help="Refetch even if the cached copy is younger than 168 h",
+    )
 
     vix = cmd("vix", "Per-occasion VIX detail (local)")
     vix.add_argument("--basin", type=int, default=None, dest="haro_nr")
