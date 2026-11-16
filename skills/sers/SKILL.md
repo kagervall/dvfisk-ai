@@ -44,7 +44,8 @@ Det sista steget är det som inte går mot API:et: det filtrerar på vattendrag
 | `find_sites(lan?, haro_nr?, vattendrag?, species?, min_year?)` | **Lokal_id-uppslagningen.** |
 | `get_site(lokal_id? / provplats_id?)` | Allt om en lokal, inklusive hämtad VIX-detalj. |
 | `hydrate_basin(haro_nr, force?)` | Per-år-VIX behövs och avrinningsområdet är inte hämtat. |
-| `vix_series(...)` | Hämtad data finns; du vill ha raderna. |
+| `list_vix_fields(match?)` | Du behöver namnet på en detaljkolumn, t.ex. `abbor` eller `viXh`. |
+| `vix_series(..., fields?)` | Hämtad data finns; du vill ha raderna. |
 | `snapshot_info()` | Du behöver veta hur gammal datan är. |
 
 ## När resolve inte ger ett entydigt svar
@@ -101,13 +102,16 @@ och är inte en lista; se avsnittet ovan.
 
 Fel kommer som `{"error": {"code", "message", "hint"}}` i stället för att kasta.
 `hint` innehåller ofta rätt värde att prova. Koder: `invalid_filter`,
-`not_found`, `unavailable`, `api_unavailable`, `forbidden`, `internal_error`.
+`not_found`, `unavailable`, `schema_mismatch`, `api_unavailable`, `forbidden`,
+`internal_error`. `schema_mismatch` betyder att databasen byggts av en annan
+version — bygg om med `build_db.py --rebuild` och hämta sedan om de
+avrinningsområden du behöver.
 
 ## VIX-klasser
 
 Samma fem klasser, två kodningar:
 
-| `vix_klass` | `latest_vix_class` | Beteckning |
+| `viX_klass` | `latest_vix_class` | Beteckning |
 |---:|---|---|
 | 1 | `H` | Hög |
 | 2 | `G` | God |
@@ -115,7 +119,9 @@ Samma fem klasser, två kodningar:
 | 4 | `O` | Otillräcklig |
 | 5 | `D` | Dålig |
 
-`vix_series` lägger till `vix_class_label`, så mappningen behövs sällan.
+`vix_series` lägger till `vix_class_label` när `viX_klass` är valt (det ingår i
+standardfälten), så mappningen behövs sällan. Okänd klasskod sparas ordagrant och
+rapporteras som `warnings` i hydrate-svaret i stället för att avbryta hämtningen.
 
 ## Recept: årsserie för utvalda lokaler
 
@@ -127,8 +133,9 @@ Samma fem klasser, två kodningar:
 4. `vix_series(lokal_id=..., min_year=..., max_year=...)` per lokal, eller
    `vix_series(vattendrag=...)` en gång och filtrera i efterhand.
 5. Skapa lång CSV: en rad per år och lokal, kolumnerna
-   `år, lokal, öring0, öring, lax0, lax`. `öringtot`/`laxtot` motsvarar
-   `trout_total`/`salmon_total`.
+   `år, lokal, öring0, öring, lax0, lax`. Vill du ha fler arter eller index,
+   slå upp namnen med `list_vix_fields(match=...)` och skicka dem i
+   `fields=[...]` — detaljtabellen har 244 kolumner.
 
 **Skapa aldrig år som inte finns i datan.** Saknas ett år för en lokal betyder
 det att lokalen inte fiskades då — `site_year` visar vilka år som faktiskt
@@ -174,6 +181,8 @@ python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py resolve "Rickle�
 python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py sites --vattendrag "Rickleån" --json
 python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py hydrate 24000 --json
 python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py vix --vattendrag "Rickleån" --from-year 2016 --json
+python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py vix --basin 24000 --fields abbor,viXh --json
+python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py fields --match täthet
 ```
 
 `SERS_OFFLINE=1` stoppar nätverkshämtning; `SERS_DB` pekar ut en annan databas.

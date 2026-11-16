@@ -37,13 +37,20 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from vix_columns import SCHEMA_VERSION, VIX_FIELDS, quote
+from vix_labels import field_label
+
 REPORT_NAME = "sers_aggregerad_rapport.json"
 META_NAME = "sers_aggregerad_rapport.meta.json"
 COUNTIES_NAME = "sers_lan.json"
 BASINS_NAME = "sers_huvudavrinningsomraden.json"
 DB_NAME = "sers.sqlite3"
 
-SCHEMA_VERSION = "2"
+#: One row per API field: name, SQLite type, and the labels from vix_labels.
+VIX_FIELD_ROWS = [
+    (name, sql_type, *field_label(name))
+    for name, sql_type in VIX_FIELDS
+]
 
 # The five VIX status classes used by SERS, corresponding to the Water
 # Framework Directive status classes. Kept as a table so a correction is a
@@ -157,11 +164,16 @@ GROUP BY s.lan, s.vattendrag, sp.species;
 --
 -- The aggregated snapshot above knows only one VIX value per site, the latest
 -- one. The detail endpoint reports every sampling occasion, which is what
--- time-series questions need. It has no natural key: across the 10,484 rows of
--- the largest basin, (provplats_id, fiskedatum, lokalnr, metod, syfte) still
--- repeats 15 times, and 162 rows have no provplats_id at all. So rows get a
--- synthetic id plus a content hash of the full API row, and duplicates are
--- rejected rather than silently merged.
+-- time-series questions need, and it returns 244 fields. The table mirrors
+-- those fields one for one, under the API's own names and types, so a new
+-- question about the detail data never needs a schema change -- and a field
+-- that is unknown to us is kept in extra_json instead of being dropped.
+--
+-- The rows have no natural key: across the 10,484 rows of the largest basin,
+-- (provplatsID, fiskedatum, lokalnr, metod, syfte) still repeats 15 times,
+-- and 162 rows have no provplatsID at all. So rows get a synthetic id plus a
+-- content hash of the full API row, and duplicates are rejected rather than
+-- silently merged.
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE vix_cache (
@@ -174,45 +186,51 @@ CREATE TABLE vix_cache (
     sha256     TEXT    NOT NULL
 );
 
-CREATE TABLE vix_sampling (
-    row_id         INTEGER PRIMARY KEY,
-    haro_nr        INTEGER NOT NULL REFERENCES drainage_basin(haro_nr),
-    content_hash   TEXT    NOT NULL,
-    provplats_id   INTEGER,
-    fiskedatum     TEXT    NOT NULL,
-    year           INTEGER,
-    month          INTEGER,
-    lokalnr        TEXT,
-    vattendrag     TEXT,
-    lokal          TEXT,
-    kommun         TEXT,
-    lan            TEXT,
-    vix            REAL,
-    vix_klass      INTEGER CHECK (vix_klass BETWEEN 1 AND 5),
-    artantal       REAL,
-    trout0         REAL,
-    trout          REAL,
-    trout_total    REAL,
-    salmon0        REAL,
-    salmon         REAL,
-    salmon_total   REAL,
-    grayling0      REAL,
-    grayling       REAL,
-    grayling_total REAL,
-    method         TEXT,
-    purpose        TEXT,
-    area           REAL,
-    width          REAL,
-    length         REAL,
-    water_temp     REAL,
-    UNIQUE (haro_nr, content_hash)
+--: Dictionary of the detail columns, so an agent can find a field before
+--: writing a query. Filled from importer/vix_columns.py and vix_labels.py.
+CREATE TABLE vix_field (
+    name     TEXT PRIMARY KEY,
+    sql_type TEXT NOT NULL,
+    label_sv TEXT,
+    label_en TEXT,
+    unit     TEXT,
+    note     TEXT
 );
-
-CREATE INDEX idx_vix_provplats ON vix_sampling(provplats_id);
-CREATE INDEX idx_vix_lokalnr   ON vix_sampling(lokalnr);
-CREATE INDEX idx_vix_year      ON vix_sampling(year);
-CREATE INDEX idx_vix_stream    ON vix_sampling(vattendrag);
 """
+
+
+def vix_sampling_schema() -> str:
+    """DDL for ``vix_sampling``, generated from the API field manifest.
+
+    Quoting matters: the API mixes Swedish characters (``län``, ``år``) with
+    CamelCase (``provplatsID``), and SQLite's identifiers are case-insensitive
+    for ASCII but not for the rest.
+    """
+    columns = [
+        "CREATE TABLE vix_sampling (",
+        "    row_id         INTEGER PRIMARY KEY,",
+        "    basin_haro_nr  INTEGER NOT NULL REFERENCES drainage_basin(haro_nr),",
+        "    content_hash   TEXT    NOT NULL,",
+    ]
+    columns.extend(
+        f"    {quote(name):<24} {sql_type},"
+        for name, sql_type in VIX_FIELDS
+    )
+    columns.extend(
+        [
+            "    extra_json   TEXT,",
+            "    UNIQUE (basin_haro_nr, content_hash)",
+            ");",
+            "",
+            f'CREATE INDEX idx_vix_provplats ON vix_sampling({quote("provplatsID")});',
+            f'CREATE INDEX idx_vix_year      ON vix_sampling({quote("år")});',
+            "CREATE INDEX idx_vix_stream    ON vix_sampling(vattendrag);",
+        ]
+    )
+    return "\n".join(columns) + "\n"
+
+
+SCHEMA = SCHEMA + vix_sampling_schema()
 
 
 def repo_root() -> Path:
@@ -420,6 +438,11 @@ def build_database(
             "INSERT INTO drainage_basin(haro_nr, name) VALUES (?, ?)",
             sorted(basin_names.items()),
         )
+        connection.executemany(
+            "INSERT INTO vix_field(name, sql_type, label_sv, label_en, unit, note) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            VIX_FIELD_ROWS,
+        )
 
         insert_site = (
             "INSERT INTO site ("
@@ -466,6 +489,7 @@ def build_database(
             "county": len(county_names),
             "drainage_basin": len(basin_names),
             "vix_class": len(VIX_CLASSES),
+            "vix_field": len(VIX_FIELD_ROWS),
             # Hydrated on demand by sers_core.hydrate_basin(); a fresh build
             # starts empty and must say so rather than inherit a stale cache.
             "vix_cache": 0,

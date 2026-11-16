@@ -51,7 +51,8 @@ Four rules follow from this:
 | `find_sites(lan?, haro_nr?, vattendrag?, species?, min_year?)` | **The lokal_id / provplats_id lookup.** |
 | `get_site(lokal_id? / provplats_id?)` | Everything about one site, including any hydrated detail. |
 | `hydrate_basin(haro_nr, force?)` | You need per-year VIX and the basin is not hydrated. |
-| `vix_series(...)` | You have hydrated data and want the per-occasion rows. |
+| `list_vix_fields(match?)` | **The detail-column lookup.** Find a field name before widening a query. |
+| `vix_series(..., fields?)` | You have hydrated data and want the per-occasion rows. |
 | `refresh_snapshot()` | Administrative; disabled unless the server sets `SERS_ALLOW_REFRESH=1`. |
 
 Resources, for the schema and conventions rather than tool output:
@@ -68,7 +69,7 @@ Every successful response ends with a provenance block:
 "data_version": {
   "built_at": "2026-11-15T14:09:35Z",
   "source_sha256": "ec6500816d1b",
-  "schema_version": "2"
+  "schema_version": "3"
 }
 ```
 
@@ -112,8 +113,10 @@ Failures return an error envelope instead of throwing:
 }
 ```
 
-Codes: `invalid_filter`, `not_found`, `unavailable`, `api_unavailable`,
-`forbidden`, `internal_error`. A `hint` is present when the server knows a
+Codes: `invalid_filter`, `not_found`, `unavailable`, `schema_mismatch`,
+`api_unavailable`, `forbidden`, `internal_error`. `schema_mismatch` means the
+database was built by a different version of the importer; rebuild it with
+`python3 importer/build_db.py --rebuild`, then rehydrate the basins you need. A `hint` is present when the server knows a
 better value to try.
 
 ## When a name resolves to several places
@@ -170,8 +173,22 @@ hydrate_basin(24000)
   → n_rows, min_year, max_year, cached: false      (~1–2 s)
 
 vix_series(vattendrag="Rickleån", min_year=2016)
-  → per-occasion rows: year, fiskedatum, vix, vix_klass, trout0, trout, …
+  → per-occasion rows: år, fiskedatum, vix, viX_klass, öring0, öring, …
 ```
+
+The default row is 27 stable fields. The detail table actually has 244: add
+any of them with `fields`, after looking the name up:
+
+```
+list_vix_fields(match="täthet")
+  → nölax, pred_nölax, … with label_sv/label_en, unit, note
+
+vix_series(vattendrag="Rickleån", min_year=2016, fields=["abbor", "viXh"])
+  → same rows plus those two columns; response "fields" lists the selection
+```
+
+Unknown names are rejected with suggestions, not silently ignored, so a typo
+never produces a column of nulls.
 
 The fourth call is the one that would be impossible against the API alone: it
 filters by watercourse across the whole basin, which the detail endpoint does
@@ -181,7 +198,7 @@ not support.
 
 Two encodings for the same five Water Framework Directive classes:
 
-| Detail (`vix_klass`) | Aggregated (`latest_vix_class`) | Label |
+| Detail (`viX_klass`) | Aggregated (`latest_vix_class`) | Label |
 |---:|---|---|
 | 1 | `H` | Hög |
 | 2 | `G` | God |
@@ -189,7 +206,10 @@ Two encodings for the same five Water Framework Directive classes:
 | 4 | `O` | Otillräcklig |
 | 5 | `D` | Dålig |
 
-`vix_series` adds `vix_class_label` so you do not have to map it yourself.
+`vix_series` adds `vix_class_label` when `viX_klass` is selected (it is in the
+default field set). The column itself keeps the API's name and value; an
+unknown class code is stored verbatim and reported in the hydration response's
+`warnings`, rather than failing the whole basin.
 
 ## Registration
 

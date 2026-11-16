@@ -48,6 +48,8 @@ python3 importer/sers_index.py plan --limit 10
 # 4. Fetch per-year VIX detail for one basin, then query it locally
 python3 importer/sers_index.py hydrate 79080
 python3 importer/sers_index.py vix --basin 79080 --from-year 2020
+python3 importer/sers_index.py vix --basin 79080 --fields abbor,viXh
+python3 importer/sers_index.py fields --match täthet
 ```
 
 `fetch_sers.py` skips an existing snapshot unless you pass `--force`. Add
@@ -92,7 +94,8 @@ resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_s
 | `resolve_name` | Exact county, watercourse, basin, or site name; flags ambiguous names |
 | `find_sites` | `lokal_id` + `provplats_id` for a län / haroNr / vattendrag |
 | `hydrate_basin` | Fetch once per basin; cached 168 h, shared across agents |
-| `vix_series` | Per-year VIX and fish densities, from SQLite |
+| `list_vix_fields` | Find any of the 244 VIX detail columns by name, label, or note |
+| `vix_series` | Per-year VIX and fish densities, from SQLite; `fields` widens the row |
 | `snapshot_info` | Data age, hash, hydrated basins |
 
 Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
@@ -106,6 +109,9 @@ Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
 | `importer/dvfisk.py` | DVFisk API client (aggregated + VIX endpoints, retries, streaming) |
 | `importer/fetch_sers.py` | Fetches the JSON snapshot and reference lists into `data_raw/` |
 | `importer/build_db.py` | Builds `data_raw/sers.sqlite3` from the snapshot |
+| `importer/vix_columns.py` | Generated manifest: the 244 VIX fields and their SQLite types |
+| `importer/vix_labels.py` | Swedish/English labels, units, and code notes for the fields |
+| `importer/regen_vix_columns.py` | Regenerates the manifest from the DVFisk OpenAPI spec |
 | `importer/sers_core.py` | Query and hydration layer shared by the CLI and MCP server |
 | `importer/sers_index.py` | CLI over `sers_core` for humans and shell-only agents |
 | `importer/mcp_server.py` | MCP server (stdio) for Hermes, opencode, and other agents |
@@ -134,7 +140,11 @@ and skip when it has not been built.
   series cannot be mapped to years. Both are documented in
   [docs/database.md](docs/database.md#known-limitations). Per-year data comes
   from `hydrate_basin` → `vix_sampling`.
-- The API does not declare units for density or area fields.
+- The VIX detail table stores all 244 API fields under their own names;
+  `vix_series` returns a stable 27-field default, and `fields=[...]` (after
+  `list_vix_fields`) adds any other column.
+- The API does not declare units for density or area fields; `vix_field` fills
+  in the units and code notes from SLU's data description.
 - Dates do **not** filter the aggregated endpoint; they only work on the VIX
   detail endpoint — and even there, a basin is the smallest filter that returns
   a usable amount.

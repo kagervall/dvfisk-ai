@@ -13,7 +13,7 @@ values, then hydrate only those into `vix_sampling` (see
 
 - **Database file:** `data_raw/sers.sqlite3` (gitignored, ~20 MB, plus
   hydrated VIX detail)
-- **Schema version:** 2
+- **Schema version:** 3
 - **Built from:** `data_raw/sers_aggregerad_rapport.json`
 - **Upstream endpoints:**
   `GET https://dvfisk.slu.se/api/V1/sers/data-aggregerad/rapport` (aggregated
@@ -80,12 +80,13 @@ gives three tables at different grains:
 | `site_year` | one row per site **and sampled year** | 89,496 |
 | `site_species` | one row per site **and recorded species** | 78,438 |
 | `vix_sampling` | one row per sampling occasion, per hydrated basin | 0 until hydrated |
+| `vix_field` | one row per VIX detail field (the dictionary) | 244 |
 
 ```
 county 1──n site 1──n site_year
                1──n site_species
 drainage_basin 1──n site
-              1──n vix_sampling ── (provplats_id) ── site
+              1──n vix_sampling ── ("provplatsID") ── site
 vix_class 1──n site            (latest_vix_class)
 ```
 
@@ -194,7 +195,7 @@ Key/value provenance for the build.
 
 | Key | Example |
 |---|---|
-| `schema_version` | `2` |
+| `schema_version` | `3` |
 | `source` | `DVFisk API sers_aggregerad_rapport.json` |
 | `source_sha256` | `14b8f699…` |
 | `snapshot_fetched_at` | `2026-11-14T19:17:50Z` |
@@ -230,36 +231,86 @@ Cache reuse depends on `fetched_at`: a basin younger than
 Per-occasion VIX detail, the per-year data the aggregated snapshot cannot
 provide. Populated only for hydrated basins.
 
+The table mirrors the detail endpoint **one for one**: 244 API fields under
+the API's own names and types, plus four synthetic columns. Nothing is
+translated or renamed on the way in, so any question about a detail field can
+be answered without a schema change. Labels, units, and code notes live in
+`vix_field` below; the API's own vocabulary is the key everywhere.
+
 | Column | Type | Meaning |
 |---|---|---|
 | `row_id` | INTEGER **PK** | Synthetic id. |
-| `haro_nr` | INTEGER → `drainage_basin.haro_nr` | Basin the row was fetched under. |
+| `basin_haro_nr` | INTEGER → `drainage_basin.haro_nr` | Basin the row was fetched under. |
 | `content_hash` | TEXT | SHA-256 of the full API row. |
-| `provplats_id` | INTEGER | `provplatsID`; joins to `site.provplats_id`. **Null for 162 of 10,484 rows in the largest basin.** |
-| `fiskedatum` | TEXT `YYYYMMDD` | Sampling date, as the API sends it. |
-| `year`, `month` | INTEGER | Derived from `fiskedatum`. |
-| `lokalnr` | TEXT | Local site number within the watercourse. Often empty. |
-| `vattendrag`, `lokal`, `kommun`, `lan` | TEXT | Names as reported at sampling time. |
-| `vix` | REAL | VIX index. |
-| `vix_klass` | INTEGER 1–5 | Detail endpoint's status class: 1 Hög, 2 God, 3 Måttlig, 4 Otillräcklig, 5 Dålig. |
-| `artantal` | REAL | Number of species caught. |
-| `trout0`, `trout`, `trout_total` | REAL | Trout densities: age 0, older, total. From `öring0`, `öring`, `öringtot`. |
-| `salmon0`, `salmon`, `salmon_total` | REAL | Salmon, same three. |
-| `grayling0`, `grayling`, `grayling_total` | REAL | Grayling, same three. |
-| `method` | TEXT | `Kvant`, `Kval` … (`metod`). |
-| `purpose` | TEXT | `Rmö`, `Rmo`, … (`syfte`). |
-| `area`, `width`, `length`, `water_temp` | REAL | `area`, `bredd`, `langd`, `vattente`. |
+| `län`, `länskod`, `harO_NR`, `huvudavrinningsområde`, … | per API | All 244 fields of `SersVixDto`, in the API's declaration order. |
+| `extra_json` | TEXT | JSON object of any API key the manifest did not know; `NULL` when empty. |
 
-Unique on `(haro_nr, content_hash)`. There is **no natural key**: across the
-10,484 rows of basin 108000, even
-`(provplats_id, fiskedatum, lokalnr, metod, syfte)` leaves 15 duplicates, while
+The synthetic basin column is `basin_haro_nr`, not `haro_nr`, because the API
+itself has a field called `harO_NR`. SQLite folds ASCII identifier case, so two
+such columns cannot coexist.
+
+Frequently used fields (the full list: `sers_index.py fields`, or
+`list_vix_fields()` over MCP):
+
+| API field | Type | Meaning |
+|---|---|---|
+| `provplatsID` | INTEGER | Joins to `site.provplats_id`. **Null for 162 of 10,484 rows in the largest basin.** |
+| `fiskedatum` | INTEGER `YYYYMMDD` | Sampling date, exactly as the API sends it (a number, not text). |
+| `år`, `månad` | INTEGER | Sampling year and month. |
+| `lokalnr` | TEXT | Local site number within the watercourse. Often empty. |
+| `vattendrag`, `lokal`, `kommun`, `län` | TEXT | Names as reported at sampling time. |
+| `vix` | REAL | VIX index. |
+| `viX_klass` | INTEGER 1–5 | Detail endpoint's status class: 1 Hög, 2 God, 3 Måttlig, 4 Otillräcklig, 5 Dålig. Stored verbatim; an unknown code becomes a hydration warning. |
+| `artantal` | REAL | Number of species caught. |
+| `öring0`, `öring`, `öringtot` | REAL | Trout densities: age 0, older, total. |
+| `lax0`, `lax`, `laxtot` | REAL | Salmon, same three. |
+| `harr0`, `harr`, `harrtot` | REAL | Grayling, same three. |
+| `metod` | TEXT | `Kvant`, `Kval` … |
+| `syfte` | TEXT | `Rmö`, `Rmo`, … |
+| `area`, `bredd`, `langd`, `vattente` | REAL | Fished area, width, length, water temperature. |
+| `viXsm`, `viXh`, `viXmorf`, `simpson` | REAL | Side indices and their inputs. |
+| `p_1` … `p_5`, `p23_diff`, `viX23_gränsfall` | REAL/INTEGER | Class probabilities and the 2/3 borderline flag. |
+| `utförare`, `ansvarig`, `fabrikat`, `aggregat`, `volt` | TEXT/INTEGER | Who fished and with what. |
+
+Sentinel values are data, not errors: the SERS documentation defines `-9`
+for "not measured" and `0` for "species absent", and both are stored
+unchanged. Only SQLite affinity is enforced, so a numeric value sent as a
+string does not silently become text.
+
+Unique on `(basin_haro_nr, content_hash)`. There is **no natural key**: across
+the 10,484 rows of basin 108000, even
+`(provplatsID, fiskedatum, lokalnr, metod, syfte)` leaves 15 duplicates, while
 every full row is distinct. A natural-key upsert would silently drop rows, so
 duplicates are rejected by the content hash instead.
 
-Refresh replaces the basin atomically: `DELETE WHERE haro_nr = ?` then insert,
-in one `BEGIN IMMEDIATE` transaction, behind a per-basin file lock
+Refresh replaces the basin atomically: `DELETE WHERE basin_haro_nr = ?` then
+insert, in one `BEGIN IMMEDIATE` transaction, behind a per-basin file lock
 (`data_raw/locks/vix-<haro_nr>.lock`). Two processes hydrating the same basin
 produce one download; the second waits and then reads the cache.
+
+A fully hydrated large basin is roughly 43 MB in the database (10,484 rows ×
+248 columns). That is the cost of keeping every field; hydrate only the basins
+you analyse.
+
+### `vix_field`
+
+The dictionary behind `list_vix_fields()`: one row per detail field, built
+from `importer/vix_columns.py` (generated from the OpenAPI spec) and
+`importer/vix_labels.py` (hand-written translations and notes).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `name` | TEXT **PK** | API field name, exactly as in `vix_sampling`. |
+| `sql_type` | TEXT | `TEXT`, `INTEGER`, or `REAL`. |
+| `label_sv`, `label_en` | TEXT | Swedish and English names. |
+| `unit` | TEXT | `ind/100 m²`, `°C`, `mm`, `m`, `0-1`, … (`NULL` when unitless). |
+| `note` | TEXT | Code scales, sentinels, and caveats. |
+
+Search it by name or label before writing SQL:
+
+```bash
+python3 importer/sers_index.py fields --match täthet
+```
 
 ## Views
 
@@ -336,17 +387,18 @@ The two sources overlap but are not interchangeable:
 letter. They were verified against overlapping sites: `2` ↔ `G` (God),
 `5` ↔ `D` (Dålig). Never join the two on the class column; translate first.
 
-`hydrate_basin()` fetches one basin and stores the curated columns only — 29 of
-the endpoint's 244. The rest of the row is stable and refetchable, and storing
-it would roughly double the database for data no query needs.
+`hydrate_basin()` stores **all 244 fields**, not a curated subset, so an agent
+never has to guess whether a column exists. The default output of
+`vix_series()` stays at 27 stable fields to keep responses small; any other
+field is one `fields=[...]` away.
 
 Measured payload sizes, for planning:
 
-| Basin | JSON | Rows | Fetch time |
-|---|---:|---:|---:|
-| 79080 (Mellan Bruatorpsån och Lyckebyån) | 165 KB | 41 | 0.2 s |
-| 32000 (Lögdeälven) | 8.8 MB | 2,193 | 0.7 s |
-| 108000 (Göta älv) | 42 MB | 10,484 | 6.6 s |
+| Basin | JSON | Rows | Fetch time | DB size |
+|---|---:|---:|---:|---:|
+| 79080 (Mellan Bruatorpsån och Lyckebyån) | 165 KB | 41 | 0.2 s | <1 MB |
+| 32000 (Lögdeälven) | 8.8 MB | 2,193 | 0.7 s | ~10 MB |
+| 108000 (Göta älv) | 42 MB | 10,484 | 6.6 s | ~43 MB |
 
 ## Known limitations
 
@@ -377,8 +429,8 @@ real sampling occasions — and can be reached by basin, watercourse, or year,
 but not by `lokal_id`.
 
 **A site can appear under more than one basin.** `site.haro_nr` is the main
-drainage basin (`hflodomr`); `vix_sampling.haro_nr` is the basin a row was
-fetched under. They agree for the same site, but a watercourse that crosses a
+drainage basin (`hflodomr`); `vix_sampling.basin_haro_nr` is the basin a row
+was fetched under. They agree for the same site, but a watercourse that crosses a
 basin boundary is split across `haroNr` values, so a name lookup can return
 several basins. `resolve_name()` shows all of them.
 
@@ -451,12 +503,26 @@ select count(*) from site where provplats_id is not null;  -- 24,051
 Per-year VIX for one site, after `hydrate_basin`:
 
 ```sql
-select v.year, v.fiskedatum, v.vix, v.vix_klass, v.artantal,
-       v.trout0, v.trout, v.trout_total
+select v."år", v."fiskedatum", v."vix", v."viX_klass", v."artantal",
+       v."öring0", v."öring", v."öringtot"
 from vix_sampling v
-join site s on s.provplats_id = v.provplats_id
+join site s on s.provplats_id = v."provplatsID"
 where s.lokal_id = '624377-151450'
-order by v.year, v.fiskedatum;
+order by v."år", v."fiskedatum";
+```
+
+Any detail field can be added to the select list; look the name up first:
+
+```bash
+python3 importer/sers_index.py fields --match abbor
+```
+
+```sql
+-- Perch and the hydrological side index by year for one basin
+select "år", "lokal", "abbor", "viXh"
+from vix_sampling
+where basin_haro_nr = 24000
+order by "år";
 ```
 
 Which basins are hydrated:

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from dvfisk import DVFiskClient, DVFiskError
+from vix_columns import SCHEMA_VERSION, VIX_FIELDS, VIX_NAMES, VIX_SQL, VIX_TYPES
 
 DB_NAME = "sers.sqlite3"
 DEFAULT_LIMIT = 200
@@ -68,6 +69,12 @@ class SersUnavailable(SersError):
     code = "unavailable"
 
 
+class SersSchemaMismatch(SersUnavailable):
+    """The database was built by a different version of this code."""
+
+    code = "schema_mismatch"
+
+
 # ---------------------------------------------------------------------------
 # Paths and connections
 # ---------------------------------------------------------------------------
@@ -109,7 +116,36 @@ def connect(db_path: Path | None = None, *, readonly: bool = True) -> sqlite3.Co
     connection.execute("PRAGMA busy_timeout = 5000")
     if readonly:
         connection.execute("PRAGMA query_only = ON")
+    _assert_schema(connection, path)
     return connection
+
+
+def _assert_schema(connection: sqlite3.Connection, path: Path) -> None:
+    """Refuse to read a database built by incompatible code.
+
+    A stale file would not fail loudly: it would answer with columns that have
+    been renamed or dropped. Failing here keeps the mistake at the boundary.
+    """
+    try:
+        row = connection.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise SersSchemaMismatch(
+            f"{path} has no schema metadata ({exc}); "
+            "it is not a SERS database",
+            "point SERS_DB at data_raw/sers.sqlite3, or build one with "
+            "importer/build_db.py",
+        ) from None
+
+    version = row[0] if row else None
+    if version != SCHEMA_VERSION:
+        raise SersSchemaMismatch(
+            f"{path} is schema v{version or '?'}, this code needs "
+            f"v{SCHEMA_VERSION}",
+            "run python3 importer/build_db.py --rebuild, then rehydrate the "
+            "basins you need",
+        )
 
 
 @contextmanager
@@ -726,7 +762,7 @@ def find_sites(
 
     has_detail = (
         "(s.provplats_id IS NOT NULL AND EXISTS ("
-        "SELECT 1 FROM vix_sampling v WHERE v.provplats_id = s.provplats_id))"
+        "SELECT 1 FROM vix_sampling v WHERE v.\"provplatsID\" = s.provplats_id))"
         if _table_exists(connection, "vix_sampling")
         else "0"
     )
@@ -825,18 +861,20 @@ def get_site(
         detail = _rows(
             connection.execute(
                 """
-                SELECT year, month, fiskedatum, vix, vix_klass, artantal,
-                       trout0, trout, trout_total,
-                       salmon0, salmon, salmon_total
+                SELECT "år", "månad", "fiskedatum", "vix", "viX_klass",
+                       "artantal", "öring0", "öring", "öringtot",
+                       "lax0", "lax", "laxtot"
                 FROM vix_sampling
-                WHERE provplats_id = ?
-                ORDER BY year, fiskedatum
+                WHERE "provplatsID" = ?
+                ORDER BY "år", "fiskedatum"
                 """,
                 (site["provplats_id"],),
             )
         )
         for item in detail:
-            item["vix_class_label"] = VIX_KLASS_LABELS.get(item["vix_klass"])
+            item["vix_class_label"] = VIX_KLASS_LABELS.get(
+                item.get("viX_klass")
+            )
 
     return {
         "site": site,
@@ -944,6 +982,40 @@ def _age_hours(stamp: str | None) -> float | None:
     return (datetime.now(timezone.utc) - parsed).total_seconds() / 3600
 
 
+def _int_or_none(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _vix_warnings(rows: Iterable[dict[str, Any]]) -> list[str]:
+    """Surface values worth a look without rejecting the download.
+
+    The class is stored verbatim, so a new class code from SLU appears in the
+    data instead of failing the whole basin. The warning is the signal that
+    the label table needs a look.
+    """
+    warnings: list[str] = []
+    unknown = sorted(
+        {
+            row.get("viX_klass")
+            for row in rows
+            if row.get("viX_klass") not in (None, "")
+            and _int_or_none(row.get("viX_klass")) not in VIX_KLASS_LABELS
+        },
+        key=str,
+    )
+    if unknown:
+        warnings.append(
+            "unknown viX_klass value(s) stored as-is: "
+            + ", ".join(str(value) for value in unknown)
+        )
+    return warnings
+
+
 @contextmanager
 def _basin_lock(haro_nr: int, db_path: Path | None) -> Iterable[None]:
     path = Path(db_path).expanduser() if db_path else default_db_path()
@@ -959,73 +1031,129 @@ def _basin_lock(haro_nr: int, db_path: Path | None) -> Iterable[None]:
         handle.close()
 
 
-def _vix_klass(value: Any) -> int | None:
+def _coerce(value: Any, sql_type: str, field: str) -> Any:
+    """Store an API value in the type the manifest declares for it.
+
+    Values are kept as the API sent them -- no trimming, no sentinel mapping:
+    the -9 and 0 codes the SERS documentation defines are data, not errors.
+    Only the SQLite affinity is enforced, so a numeric value sent as a string
+    does not silently become text.
+    """
     if value is None or value == "":
-        return None
+        return None if sql_type != "TEXT" else value
+    if sql_type == "TEXT":
+        return value if isinstance(value, str) else str(value)
     try:
-        code = int(value)
+        number = float(value)
     except (TypeError, ValueError):
         raise SersApiError(
-            f"unexpected VIX class value from the API: {value!r}"
+            f"VIX field {field!r} should be {sql_type} but the API sent "
+            f"{value!r}"
         ) from None
-    if code not in VIX_KLASS_LABELS:
-        raise SersApiError(
-            f"unexpected VIX class value from the API: {value!r} "
-            f"(expected 1-5)"
-        )
-    return code
+    if sql_type == "INTEGER":
+        if not number.is_integer():
+            raise SersApiError(
+                f"VIX field {field!r} should be INTEGER but the API sent "
+                f"{value!r}"
+            )
+        return int(number)
+    return number
 
 
 def _curate_vix_row(
     row: dict[str, Any],
     haro_nr: int,
 ) -> tuple[Any, ...]:
+    """Flatten one API row into the insert tuple.
+
+    Every declared field is stored under its own name. Anything the spec does
+    not know about ends up in ``extra_json`` rather than being dropped, so a
+    newer API is still fully captured by an older build.
+    """
     canonical = json.dumps(row, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    extra = {key: value for key, value in row.items() if key not in VIX_TYPES}
     return (
         haro_nr,
         digest,
-        row.get("provplatsID"),
-        row.get("fiskedatum"),
-        row.get("år"),
-        row.get("månad"),
-        row.get("lokalnr"),
-        row.get("vattendrag"),
-        row.get("lokal"),
-        row.get("kommun"),
-        row.get("län"),
-        row.get("vix"),
-        _vix_klass(row.get("viX_klass")),
-        row.get("artantal"),
-        row.get("öring0"),
-        row.get("öring"),
-        row.get("öringtot"),
-        row.get("lax0"),
-        row.get("lax"),
-        row.get("laxtot"),
-        row.get("harr0"),
-        row.get("harr"),
-        row.get("harrtot"),
-        row.get("metod"),
-        row.get("syfte"),
-        row.get("area"),
-        row.get("bredd"),
-        row.get("langd"),
-        row.get("vattente"),
+        *(_coerce(row.get(name), sql_type, name) for name, sql_type in VIX_FIELDS),
+        json.dumps(extra, sort_keys=True, ensure_ascii=False) if extra else None,
     )
 
 
-VIX_INSERT = """
-    INSERT OR IGNORE INTO vix_sampling (
-        haro_nr, content_hash, provplats_id, fiskedatum, year, month,
-        lokalnr, vattendrag, lokal, kommun, lan,
-        vix, vix_klass, artantal,
-        trout0, trout, trout_total,
-        salmon0, salmon, salmon_total,
-        grayling0, grayling, grayling_total,
-        method, purpose, area, width, length, water_temp
-    ) VALUES ({placeholders})
-""".format(placeholders=", ".join("?" * 29))
+#: Column names of the insert, in the order ``_curate_vix_row`` produces them.
+VIX_COLUMNS = ("basin_haro_nr", "content_hash", *VIX_SQL, "extra_json")
+
+VIX_INSERT = (
+    "INSERT OR IGNORE INTO vix_sampling ("
+    + ", ".join(VIX_COLUMNS)
+    + ") VALUES ("
+    + ", ".join("?" * len(VIX_COLUMNS))
+    + ")"
+)
+
+#: Default output of vix_series(): the per-occasion fields an analysis usually
+#: starts from. Every other field is one ``fields=[...]`` away.
+DEFAULT_VIX_FIELDS = (
+    "år",
+    "månad",
+    "fiskedatum",
+    "provplatsID",
+    "lokalnr",
+    "vattendrag",
+    "lokal",
+    "kommun",
+    "län",
+    "vix",
+    "viX_klass",
+    "artantal",
+    "öring0",
+    "öring",
+    "öringtot",
+    "lax0",
+    "lax",
+    "laxtot",
+    "harr0",
+    "harr",
+    "harrtot",
+    "metod",
+    "syfte",
+    "area",
+    "bredd",
+    "langd",
+    "vattente",
+)
+
+
+def _resolve_vix_fields(fields: Iterable[str] | None) -> tuple[str, ...]:
+    """Validate requested field names, with suggestions for a typo."""
+    if not fields:
+        return DEFAULT_VIX_FIELDS
+    if isinstance(fields, str):
+        fields = [fields]
+    chosen: list[str] = []
+    unknown: list[str] = []
+    for name in fields:
+        name = str(name).strip()
+        if name in VIX_TYPES:
+            if name not in chosen:
+                chosen.append(name)
+        else:
+            unknown.append(name)
+    if unknown:
+        suggestions = difflib.get_close_matches(
+            unknown[0], VIX_NAMES, n=5, cutoff=0.5
+        )
+        hint = (
+            f"did you mean {', '.join(suggestions)}? "
+            if suggestions
+            else ""
+        )
+        raise SersInvalidFilter(
+            f"unknown VIX field(s): {', '.join(unknown)}",
+            f"{hint}call list_vix_fields() for all {len(VIX_NAMES)} names",
+        )
+    return tuple(chosen)
 
 
 def _attach_data_version(
@@ -1114,14 +1242,19 @@ def hydrate_basin(
         digest = hashlib.sha256(
             "\n".join(sorted(row[1] for row in curated)).encode("utf-8")
         ).hexdigest()
-        years = [row[4] for row in curated if row[4] is not None]
+        years = [
+            year
+            for year in (_int_or_none(item.get("år")) for item in payload)
+            if year is not None
+        ]
+        warnings = _vix_warnings(payload)
         fetched_at = _utc_now()
 
         connection = connect(db_path, readonly=False)
         try:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                "DELETE FROM vix_sampling WHERE haro_nr = ?", (haro_nr,)
+                "DELETE FROM vix_sampling WHERE basin_haro_nr = ?", (haro_nr,)
             )
             connection.executemany(VIX_INSERT, curated)
             connection.execute(
@@ -1153,18 +1286,21 @@ def hydrate_basin(
         finally:
             connection.close()
 
+    result = {
+        "haro_nr": haro_nr,
+        "fetched_at": fetched_at,
+        "status": "ok",
+        "n_rows": len(curated),
+        "min_year": min(years) if years else None,
+        "max_year": max(years) if years else None,
+        "sha256": digest,
+        "cached": False,
+        "stale": False,
+    }
+    if warnings:
+        result["warnings"] = warnings
     return _attach_data_version(
-        {
-            "haro_nr": haro_nr,
-            "fetched_at": fetched_at,
-            "status": "ok",
-            "n_rows": len(curated),
-            "min_year": min(years) if years else None,
-            "max_year": max(years) if years else None,
-            "sha256": digest,
-            "cached": False,
-            "stale": False,
-        },
+        result,
         db_path,
     )
 
@@ -1178,10 +1314,16 @@ def vix_series(
     haro_nr: int | None = None,
     min_year: int | None = None,
     max_year: int | None = None,
+    fields: Iterable[str] | None = None,
     limit: int | None = DEFAULT_LIMIT,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Query hydrated per-occasion VIX detail locally."""
+    """Query hydrated per-occasion VIX detail locally.
+
+    ``fields`` adds any of the 244 detail columns to the default output; see
+    :func:`list_vix_fields` for names. Unknown names are rejected with
+    suggestions rather than silently ignored.
+    """
     if not _table_exists(connection, "vix_sampling"):
         raise SersUnavailable(
             "VIX detail is not available in this database; "
@@ -1208,7 +1350,7 @@ def vix_series(
             )
         provplats_id = row[0]
     if provplats_id is not None:
-        where.append("provplats_id = :provplats_id")
+        where.append('"provplatsID" = :provplats_id')
         params["provplats_id"] = provplats_id
     if vattendrag:
         vattendrag = _canonical_stream(connection, vattendrag)
@@ -1216,13 +1358,13 @@ def vix_series(
         params["vattendrag"] = vattendrag
     if haro_nr is not None:
         _require_basin(connection, haro_nr)
-        where.append("haro_nr = :haro_nr")
+        where.append("basin_haro_nr = :haro_nr")
         params["haro_nr"] = haro_nr
     if min_year is not None:
-        where.append("year >= :min_year")
+        where.append('"år" >= :min_year')
         params["min_year"] = min_year
     if max_year is not None:
-        where.append("year <= :max_year")
+        where.append('"år" <= :max_year')
         params["max_year"] = max_year
 
     clause = " AND ".join(where)
@@ -1230,28 +1372,25 @@ def vix_series(
         f"SELECT COUNT(*) FROM vix_sampling WHERE {clause}", params
     ).fetchone()[0]
 
+    chosen = _resolve_vix_fields(fields)
+    columns = ", ".join(VIX_SQL[VIX_NAMES.index(name)] for name in chosen)
     limit = _clamp(limit)
     offset = max(0, offset)
     rows = _rows(
         connection.execute(
             f"""
-            SELECT year, month, fiskedatum, provplats_id, lokalnr,
-                   vattendrag, lokal, kommun, lan,
-                   vix, vix_klass, artantal,
-                   trout0, trout, trout_total,
-                   salmon0, salmon, salmon_total,
-                   grayling0, grayling, grayling_total,
-                   method, purpose, area, width, length, water_temp
+            SELECT {columns}
             FROM vix_sampling
             WHERE {clause}
-            ORDER BY year, fiskedatum, provplats_id, lokalnr
+            ORDER BY "år", "fiskedatum", "provplatsID", "lokalnr"
             LIMIT :limit OFFSET :offset
             """,
             {**params, "limit": limit, "offset": offset},
         )
     )
     for row in rows:
-        row["vix_class_label"] = VIX_KLASS_LABELS.get(row["vix_klass"])
+        if "viX_klass" in row:
+            row["vix_class_label"] = VIX_KLASS_LABELS.get(row["viX_klass"])
 
     cache = _rows(
         connection.execute(
@@ -1264,8 +1403,65 @@ def vix_series(
         "count": len(rows),
         "offset": offset,
         "truncated": offset + len(rows) < total,
+        "fields": list(chosen),
         "rows": rows,
         "cache": cache,
+        "data_version": data_version(connection),
+    }
+
+
+def list_vix_fields(
+    connection: sqlite3.Connection,
+    *,
+    match: str | None = None,
+    limit: int | None = 300,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Describe the VIX detail columns.
+
+    ``vix_sampling`` mirrors the 244 fields of the API, which is more than a
+    reply can carry. This is the discovery step: search by name or by any of
+    the labels, then pass the names to ``vix_series(fields=[...])``.
+    """
+    if not _table_exists(connection, "vix_field"):
+        raise SersUnavailable(
+            "this database has no vix_field table; rebuild it with "
+            "importer/build_db.py --rebuild"
+        )
+
+    where = "1 = 1"
+    params: dict[str, Any] = {}
+    if match:
+        where = (
+            "(name LIKE :q OR label_sv LIKE :q OR label_en LIKE :q "
+            "OR note LIKE :q)"
+        )
+        params["q"] = f"%{match}%"
+
+    total = connection.execute(
+        f"SELECT COUNT(*) FROM vix_field WHERE {where}", params
+    ).fetchone()[0]
+    limit = _clamp(limit)
+    offset = max(0, offset)
+    rows = _rows(
+        connection.execute(
+            f"""
+            SELECT name, sql_type, label_sv, label_en, unit, note
+            FROM vix_field
+            WHERE {where}
+            ORDER BY name
+            LIMIT :limit OFFSET :offset
+            """,
+            {**params, "limit": limit, "offset": offset},
+        )
+    )
+    return {
+        "total": total,
+        "count": len(rows),
+        "offset": offset,
+        "truncated": offset + len(rows) < total,
+        "fields": rows,
+        "default_fields": list(DEFAULT_VIX_FIELDS),
         "data_version": data_version(connection),
     }
 

@@ -10,6 +10,7 @@ against the real database and skip when it has not been built.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -24,14 +25,15 @@ sys.path.insert(0, str(REPO / "importer"))
 
 import build_db  # noqa: E402
 import sers_core as core  # noqa: E402
+import vix_labels  # noqa: E402
 
 REAL_DB = REPO / "data_raw" / "sers.sqlite3"
 
-# One row in the shape the VIX detail endpoint returns. The real payload has
-# 244 columns; only the curated ones matter here.
+# One row in the shape the VIX detail endpoint returns: a small subset of the
+# 244 fields, including ones the old curated schema did not store.
 VIX_ROW = {
     "provplatsID": 107203,
-    "fiskedatum": "20250807",
+    "fiskedatum": 20250807,
     "år": 2025,
     "månad": 8,
     "lokalnr": "4",
@@ -53,12 +55,14 @@ VIX_ROW = {
     "harrtot": 0.0,
     "metod": "Kvant",
     "syfte": "Rmö",
-    "area": 82.0,
+    "area": 82,
     "bredd": 3.5,
     "langd": 26.0,
     "vattente": 17.8,
-    # Not curated; proves unknown columns are ignored rather than fatal.
-    "utförare": "Länsstyrelsen",
+    "abbor": 3.2,
+    "gädda": 0.0,
+    "viXh": 0.6712,
+    "utförare": "Lst24",
 }
 
 # A second row that differs only in one curated column, to prove the content
@@ -114,6 +118,11 @@ def make_database(directory: Path, *, basins=((79080, "Testbasin"),)) -> Path:
             "INSERT INTO drainage_basin(haro_nr, name) VALUES (?, ?)", basins
         )
         connection.executemany(
+            "INSERT INTO vix_field(name, sql_type, label_sv, label_en, unit, note) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            build_db.VIX_FIELD_ROWS,
+        )
+        connection.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [("schema_version", build_db.SCHEMA_VERSION)],
         )
@@ -140,14 +149,17 @@ class TempDatabaseTest(unittest.TestCase):
         core.DVFiskClient = StubClient  # type: ignore[assignment]
         StubClient.calls = []
         StubClient.delay = 0.0
+        StubClient.payload = [VIX_ROW, VIX_ROW_TWIN, VIX_ROW_NO_ID]
 
     def tearDown(self) -> None:
         core.DVFiskClient = self.original_client  # type: ignore[assignment]
+        StubClient.payload = [VIX_ROW, VIX_ROW_TWIN, VIX_ROW_NO_ID]
+        StubClient.delay = 0.0
         self.tmp.cleanup()
 
 
 class HydrationTests(TempDatabaseTest):
-    def test_hydrate_stores_curated_rows(self) -> None:
+    def test_hydrate_stores_the_api_row(self) -> None:
         result = core.hydrate_basin(79080, db_path=self.db)
 
         self.assertEqual(result["n_rows"], 3)
@@ -155,17 +167,45 @@ class HydrationTests(TempDatabaseTest):
         self.assertEqual(result["min_year"], 2025)
         self.assertEqual(result["max_year"], 2025)
         self.assertEqual(result["status"], "ok")
+        self.assertNotIn("warnings", result)
 
         with core.open_db(self.db) as connection:
             rows = connection.execute(
-                "SELECT provplats_id, vix, vix_klass, trout0, method, purpose "
-                "FROM vix_sampling ORDER BY row_id"
+                'SELECT "provplatsID", "vix", "viX_klass", "öring0", '
+                '"metod", "syfte", "abbor", "viXh", "utförare", '
+                '"extra_json" FROM vix_sampling ORDER BY row_id'
             ).fetchall()
         self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0]["vix_klass"], 2)
-        self.assertEqual(rows[0]["trout0"], 17.0)
-        self.assertEqual(rows[0]["method"], "Kvant")
-        self.assertIsNone(rows[2]["provplats_id"])
+        self.assertEqual(rows[0]["viX_klass"], 2)
+        self.assertEqual(rows[0]["öring0"], 17.0)
+        self.assertEqual(rows[0]["metod"], "Kvant")
+        self.assertEqual(rows[0]["abbor"], 3.2)
+        self.assertEqual(rows[0]["viXh"], 0.6712)
+        self.assertEqual(rows[0]["utförare"], "Lst24")
+        self.assertIsNone(rows[0]["extra_json"])
+        self.assertIsNone(rows[2]["provplatsID"])
+
+    def test_every_api_field_has_a_column(self) -> None:
+        with core.open_db(self.db) as connection:
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(vix_sampling)"
+                )
+            }
+        self.assertEqual(len(core.VIX_NAMES), 244)
+        self.assertFalse(set(core.VIX_NAMES) - columns)
+        self.assertIn("extra_json", columns)
+
+    def test_unknown_field_is_kept_in_extra_json(self) -> None:
+        """A field neither the spec nor the labels know must not be dropped."""
+        StubClient.payload = [{**VIX_ROW, "framtida_falt": 42}]
+        core.hydrate_basin(79080, db_path=self.db)
+        with core.open_db(self.db) as connection:
+            extra = connection.execute(
+                "SELECT extra_json FROM vix_sampling ORDER BY row_id"
+            ).fetchone()[0]
+        self.assertEqual(json.loads(extra), {"framtida_falt": 42})
 
     def test_near_duplicate_rows_are_both_kept(self) -> None:
         """A natural key would merge these two; the content hash must not."""
@@ -174,8 +214,8 @@ class HydrationTests(TempDatabaseTest):
             vix = [
                 row[0]
                 for row in connection.execute(
-                    "SELECT vix FROM vix_sampling WHERE provplats_id = 107203 "
-                    "ORDER BY vix"
+                    'SELECT "vix" FROM vix_sampling '
+                    'WHERE "provplatsID" = 107203 ORDER BY "vix"'
                 )
             ]
         self.assertEqual(vix, [0.6292, 0.6508])
@@ -232,13 +272,18 @@ class HydrationTests(TempDatabaseTest):
         self.assertTrue(result["stale"])
         self.assertEqual(len(StubClient.calls), 1)
 
-    def test_unexpected_class_code_is_rejected(self) -> None:
-        with self.assertRaises(core.SersApiError):
-            core._vix_klass(9)
-        with self.assertRaises(core.SersApiError):
-            core._vix_klass("G")
-        self.assertEqual(core._vix_klass("3"), 3)
-        self.assertIsNone(core._vix_klass(None))
+    def test_unknown_class_is_stored_with_a_warning(self) -> None:
+        """A new class code must not reject the whole basin."""
+        StubClient.payload = [{**VIX_ROW, "viX_klass": 9}]
+        result = core.hydrate_basin(79080, db_path=self.db)
+
+        self.assertEqual(result["n_rows"], 1)
+        self.assertTrue(result["warnings"])
+        with core.open_db(self.db) as connection:
+            stored = connection.execute(
+                'SELECT "viX_klass" FROM vix_sampling'
+            ).fetchone()[0]
+        self.assertEqual(stored, 9)
 
 
 class VixSeriesTests(TempDatabaseTest):
@@ -268,6 +313,31 @@ class VixSeriesTests(TempDatabaseTest):
             )
         self.assertEqual(result["total"], 0)
 
+    def test_extra_fields_can_be_requested(self) -> None:
+        with core.open_db(self.db) as connection:
+            result = core.vix_series(
+                connection, haro_nr=79080, limit=1, fields=["abbor", "viXh"]
+            )
+        row = result["rows"][0]
+        self.assertEqual(result["fields"], ["abbor", "viXh"])
+        self.assertEqual(row["abbor"], 3.2)
+        self.assertEqual(row["viXh"], 0.6712)
+        self.assertNotIn("viX_klass", row)
+        self.assertNotIn("vix_class_label", row)
+
+    def test_default_fields_are_the_stable_core(self) -> None:
+        with core.open_db(self.db) as connection:
+            result = core.vix_series(connection, haro_nr=79080, limit=1)
+        self.assertEqual(result["fields"], list(core.DEFAULT_VIX_FIELDS))
+        self.assertIn("viX_klass", result["rows"][0])
+        self.assertEqual(result["rows"][0]["vix_class_label"], "God")
+
+    def test_unknown_field_is_rejected_with_a_suggestion(self) -> None:
+        with core.open_db(self.db) as connection:
+            with self.assertRaises(core.SersInvalidFilter) as caught:
+                core.vix_series(connection, haro_nr=79080, fields=["öringar"])
+        self.assertIn("öring", caught.exception.hint or "")
+
     def test_no_filter_is_rejected(self) -> None:
         with core.open_db(self.db) as connection:
             with self.assertRaises(core.SersInvalidFilter):
@@ -277,6 +347,54 @@ class VixSeriesTests(TempDatabaseTest):
         with core.open_db(self.db) as connection:
             with self.assertRaises(core.SersNotFound):
                 core.vix_series(connection, lokal_id="NOPE")
+
+
+class VixFieldTests(TempDatabaseTest):
+    def test_manifest_covers_the_spec(self) -> None:
+        self.assertEqual(len(core.VIX_NAMES), 244)
+        self.assertEqual(len(core.VIX_COLUMNS), 247)
+        self.assertFalse(vix_labels.MISSING)
+
+    def test_list_vix_fields_returns_every_column(self) -> None:
+        with core.open_db(self.db) as connection:
+            result = core.list_vix_fields(connection)
+        self.assertEqual(result["total"], 244)
+        self.assertEqual(result["count"], 244)
+        self.assertFalse(result["truncated"])
+        self.assertIn("öring", [field["name"] for field in result["fields"]])
+
+    def test_list_vix_fields_searches_labels_and_notes(self) -> None:
+        with core.open_db(self.db) as connection:
+            by_label = core.list_vix_fields(connection, match="Abborre")
+            by_note = core.list_vix_fields(connection, match="grumligt")
+        self.assertEqual(
+            [field["name"] for field in by_label["fields"]], ["abbor"]
+        )
+        self.assertIn("grumligh", [field["name"] for field in by_note["fields"]])
+        self.assertTrue(by_label["fields"][0]["unit"])
+
+
+class SchemaGuardTests(unittest.TestCase):
+    def test_old_database_is_refused_with_a_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db = make_database(Path(directory))
+            connection = sqlite3.connect(db)
+            connection.execute(
+                "UPDATE meta SET value = '2' WHERE key = 'schema_version'"
+            )
+            connection.commit()
+            connection.close()
+
+            with self.assertRaises(core.SersSchemaMismatch) as caught:
+                core.open_db(db).__enter__()
+        self.assertIn("--rebuild", caught.exception.hint or "")
+
+    def test_non_sers_database_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "empty.sqlite3"
+            sqlite3.connect(db).close()
+            with self.assertRaises(core.SersSchemaMismatch):
+                core.open_db(db).__enter__()
 
 
 class ConcurrencyTests(unittest.TestCase):
@@ -346,7 +464,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_schema_and_counts(self) -> None:
         info = core.snapshot_info(self.connection)
-        self.assertEqual(info["schema_version"], "2")
+        self.assertEqual(info["schema_version"], "3")
         self.assertEqual(info["row_counts"]["site"], 24967)
         self.assertEqual(info["row_counts"]["county"], 21)
         self.assertEqual(info["row_counts"]["drainage_basin"], 192)
@@ -440,6 +558,25 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn(2025, site["years"])
         self.assertIn("Öring", site["species"])
         self.assertEqual(site["site"]["latest_vix_class_label"], "God")
+
+    def test_vix_field_table_matches_the_manifest(self) -> None:
+        count = self.connection.execute(
+            "SELECT COUNT(*) FROM vix_field"
+        ).fetchone()[0]
+        self.assertEqual(count, 244)
+        row = self.connection.execute(
+            "SELECT sql_type, label_sv FROM vix_field WHERE name = 'öring'"
+        ).fetchone()
+        self.assertEqual(tuple(row), ("REAL", "Öring>0+"))
+
+    def test_default_vix_output_uses_api_names(self) -> None:
+        result = core.vix_series(self.connection, haro_nr=24000, limit=1)
+        if not result["rows"]:
+            self.skipTest("basin 24000 is not hydrated")
+        row = result["rows"][0]
+        self.assertIn("provplatsID", row)
+        self.assertIn("år", row)
+        self.assertNotIn("trout", row)
 
 
 if __name__ == "__main__":

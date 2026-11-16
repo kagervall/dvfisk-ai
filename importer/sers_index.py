@@ -20,6 +20,8 @@ Usage:
     python importer/sers_index.py plan --min-year 2020
     python importer/sers_index.py hydrate 79080
     python importer/sers_index.py vix --basin 79080 --from-year 2000 --json
+    python importer/sers_index.py vix --basin 79080 --fields abbor,viXh
+    python importer/sers_index.py fields --match täthet
 
 Environment:
     SERS_DB        database path (default: <repo>/data_raw/sers.sqlite3)
@@ -150,8 +152,20 @@ def main(argv: list[str] | None = None) -> int:
     vix.add_argument("--provplats-id", type=int, default=None)
     vix.add_argument("--from-year", type=int, default=None, dest="min_year")
     vix.add_argument("--to-year", type=int, default=None, dest="max_year")
+    vix.add_argument(
+        "--fields",
+        default=None,
+        help="Comma-separated extra columns, e.g. abbor,viXh",
+    )
     vix.add_argument("--limit", type=int, default=core.DEFAULT_LIMIT)
     vix.add_argument("--offset", type=int, default=0)
+
+    fields = cmd("fields", "Describe the VIX detail columns")
+    fields.add_argument(
+        "--match", default=None, help="Search names, labels and notes"
+    )
+    fields.add_argument("--limit", type=int, default=300)
+    fields.add_argument("--offset", type=int, default=0)
 
     args = parser.parse_args(argv)
     args.json = getattr(args, "json", False)
@@ -271,9 +285,18 @@ def main(argv: list[str] | None = None) -> int:
             haro_nr=args.haro_nr,
             min_year=args.min_year,
             max_year=args.max_year,
+            fields=args.fields.split(",") if args.fields else None,
             limit=args.limit,
             offset=args.offset,
             key="rows",
+        )
+    if args.command == "fields":
+        return read(
+            core.list_vix_fields,
+            match=args.match,
+            limit=args.limit,
+            offset=args.offset,
+            key="fields",
         )
     if args.command == "hydrate":
         try:

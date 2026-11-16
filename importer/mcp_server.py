@@ -105,9 +105,11 @@ server = MCPServer(
         "then find_sites() to get lokal_id/provplats_id values. VIX time "
         "series need hydrate_basin(haro_nr) once per basin; afterwards "
         "vix_series() answers from the local index without touching the "
-        "network. Every response carries a data_version block so you can tell "
-        "whether two answers came from the same snapshot. Read the "
-        "sers://guide resource before building a multi-step analysis."
+        "network. The detail table has 244 fields: call list_vix_fields() to "
+        "find a column name before widening vix_series(fields=[...]). Every "
+        "response carries a data_version block so you can tell whether two "
+        "answers came from the same snapshot. Read the sers://guide resource "
+        "before building a multi-step analysis."
     ),
 )
 
@@ -242,6 +244,26 @@ def hydrate_basin(haro_nr: int, force: bool = False) -> dict[str, Any]:
 
 
 @server.tool()
+def list_vix_fields(
+    match: str | None = None,
+    limit: int = 300,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Describe the columns of the VIX detail table: name, SQLite type,
+    Swedish and English label, unit, and a note that explains codes and
+    scales. Search with `match` (matches the name or any label), e.g.
+    "temperature", "abbor", "täthet", "klass". Call this before
+    vix_series(fields=[...]) so you query real column names instead of
+    guessing them; `default_fields` lists what vix_series returns unasked."""
+    return _read(
+        core.list_vix_fields,
+        match=match,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@server.tool()
 def vix_series(
     provplats_id: int | None = None,
     lokal_id: str | None = None,
@@ -249,6 +271,7 @@ def vix_series(
     haro_nr: int | None = None,
     min_year: int | None = None,
     max_year: int | None = None,
+    fields: list[str] | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -256,7 +279,12 @@ def vix_series(
     event with VIX value, status class, fish counts, and physical variables.
     Filter by site (preferred), watercourse, or basin, optionally by year
     range. Requires hydrate_basin() for the basin first; the response's
-    `cache` block shows what has been hydrated."""
+    `cache` block shows what has been hydrated.
+
+    The default output is 27 fields. Add any of the 244 detail columns with
+    `fields`, for example fields=["abbor", "gädda", "viXh"]; find names with
+    list_vix_fields(). The response repeats the resolved selection in
+    `fields`."""
     return _read(
         core.vix_series,
         provplats_id=provplats_id,
@@ -265,6 +293,7 @@ def vix_series(
         haro_nr=haro_nr,
         min_year=min_year,
         max_year=max_year,
+        fields=fields,
         limit=limit,
         offset=offset,
     )
