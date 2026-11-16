@@ -231,10 +231,90 @@ repository ships `.opencode/opencode.json` with `sers` already registered and
 
 ### Hermes
 
-Hermes loads `SKILL.md` files and MCP servers. The skill lives at
-`skills/sers/SKILL.md` in this repository; the MCP entry is the same
-`python3 …/mcp_server.py` command as above. If Hermes is used without MCP, the
-CLI is a complete substitute:
+Hermes reads MCP servers from `mcp_servers` in `~/.hermes/config.yaml`, and
+skills from `~/.hermes/skills/` plus any `skills.external_dirs`. It does not
+read `.opencode/opencode.json`, so SERS needs one registration and one skill
+entry of its own.
+
+**1. Build the virtualenv once** (the MCP server imports the `mcp` package,
+which is not in the system Python):
+
+```sh
+cd /home/anders/Private/Hermes/SERS
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+**2. Register the MCP server.** Add this to `~/.hermes/config.yaml`:
+
+```yaml
+mcp_servers:
+  sers:
+    command: "bash"
+    args: ["/home/anders/Private/Hermes/SERS/importer/run_mcp.sh"]
+    env:
+      SERS_DB: "/home/anders/Private/Hermes/SERS/data_raw/sers.sqlite3"
+    timeout: 120
+    supports_parallel_tool_calls: true
+```
+
+- `command` must be an executable on `PATH` (`bash`, `python3`, or an absolute
+  path). A bare relative script such as `./importer/run_mcp.sh` is not resolved
+  and fails at startup — the same trap as opencode.
+- Absolute paths in `args` keep the entry independent of the session's working
+  directory. `run_mcp.sh` finds the repository from its own location, so no
+  `cwd` is needed.
+- Hermes passes only this `env` block plus a safe baseline to a stdio server, so
+  an exported `SERS_DB` in your shell never arrives. Put it here if the database
+  lives outside the repository; the default is already correct. Add
+  `SERS_OFFLINE: "1"` to make network fetches impossible for the agent.
+- `timeout: 120` leaves room for `hydrate_basin` (one API request per basin,
+  ~7 s worst case). `supports_parallel_tool_calls` is safe: reads are read-only
+  per call, and hydration is serialized per basin by a file lock.
+
+The CLI equivalent writes the same entry, but only `command`/`args`:
+
+```sh
+hermes mcp add sers --command bash --args /home/anders/Private/Hermes/SERS/importer/run_mcp.sh
+```
+
+**3. Point Hermes at the skill.** Either add the repository's skill directory
+to the config (keeps `git pull` as the only update step):
+
+```yaml
+skills:
+  external_dirs:
+    - /home/anders/Private/Hermes/SERS/skills
+```
+
+or symlink the single skill into the profile:
+
+```sh
+ln -s /home/anders/Private/Hermes/SERS/skills/sers ~/.hermes/skills/sers
+```
+
+Do not copy `SKILL.md`: the copy will drift from the repository.
+
+**4. Verify.**
+
+```sh
+hermes mcp test sers     # connects and lists the tools
+hermes mcp list          # shows sers as configured
+```
+
+Then start a session (or `/reload-mcp` in a running one) and ask "Vilka lokaler
+finns i Rickleån?". Hermes prefixes MCP tools with the server name, so they
+appear as `mcp_sers_resolve_name`, `mcp_sers_find_sites`, and so on. A one-shot
+check from the shell works too:
+
+```sh
+hermes -s sers -q "Vilka lokaler finns i Rickleån?"
+```
+
+Skill changes are picked up by the next session; the MCP server is spawned per
+session, and a rebuilt database is visible on the next tool call.
+
+Without MCP, the CLI is a complete substitute:
 
 ```sh
 python3 importer/sers_index.py resolve "Rickleån" --json

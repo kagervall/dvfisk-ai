@@ -73,6 +73,10 @@ typed tools instead of shell calls.
 # opencode: register once, globally
 opencode mcp add sers --global -- /home/anders/Private/Hermes/SERS/importer/run_mcp.sh
 opencode mcp list
+
+# Hermes: add the mcp_servers block from docs/agents.md to ~/.hermes/config.yaml
+# (and skills.external_dirs or a symlink so the skill is found), then:
+hermes mcp test sers
 ```
 
 Within this repository the server is already registered in
