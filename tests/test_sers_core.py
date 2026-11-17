@@ -5,7 +5,7 @@ Run with:
     python3 -m unittest discover -s tests -v
 
 The hydration tests use a stubbed DVFisk client and a temporary database, so
-they need no network and do not touch ``data_raw/``. The snapshot tests run
+they need no network and do not touch ``data/``. The snapshot tests run
 against the real database and skip when it has not been built.
 """
 from __future__ import annotations
@@ -21,13 +21,13 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "importer"))
+sys.path.insert(0, str(REPO))
 
-import build_db  # noqa: E402
-import sers_core as core  # noqa: E402
-import vix_labels  # noqa: E402
+from datasets.sers import build_db  # noqa: E402
+from datasets.sers import sers_core as core  # noqa: E402
+from datasets.sers import vix_labels  # noqa: E402
 
-REAL_DB = REPO / "data_raw" / "sers.sqlite3"
+REAL_DB = REPO / "data" / "sers" / "sers.sqlite3"
 
 # One row in the shape the VIX detail endpoint returns: a small subset of the
 # 244 fields, including ones the old curated schema did not store.
@@ -407,9 +407,9 @@ class ConcurrencyTests(unittest.TestCase):
             worker = Path(directory) / "worker.py"
             worker.write_text(
                 "import sys\n"
-                f"sys.path.insert(0, {str(REPO / 'importer')!r})\n"
+                f"sys.path.insert(0, {str(REPO)!r})\n"
                 f"sys.path.insert(0, {str(REPO / 'tests')!r})\n"
-                "import sers_core as core\n"
+                "from datasets.sers import sers_core as core\n"
                 "from test_sers_core import StubClient\n"
                 "core.DVFiskClient = StubClient\n"
                 "StubClient.delay = 0.5\n"
@@ -451,7 +451,7 @@ class ConcurrencyTests(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(REAL_DB.exists(), "data_raw/sers.sqlite3 not built")
+@unittest.skipUnless(REAL_DB.exists(), "data/sers/sers.sqlite3 not built")
 class SnapshotTests(unittest.TestCase):
     """Golden queries against the real index."""
 

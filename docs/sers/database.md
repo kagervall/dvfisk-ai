@@ -1,6 +1,6 @@
 # SERS database
 
-`data_raw/sers.sqlite3` is a local index of the **Swedish Electrofishing
+`data/sers/sers.sqlite3` is a local index of the **Swedish Electrofishing
 Register (SERS)** aggregated data from the SLU DVFisk API. It is built from a
 JSON snapshot and is not the system of record — the API is.
 
@@ -9,12 +9,12 @@ no site or stream filter, so the smallest useful slice is a drainage basin:
 the smallest basin is roughly 165 KB / 0.2 s, the largest 42 MB / 7 s, while
 the full report is roughly 360 MB / 100 s. Query the index to choose `haroNr`
 values, then hydrate only those into `vix_sampling` (see
-[`agents.md`](agents.md)).
+[`agents.md`](../agents.md)).
 
-- **Database file:** `data_raw/sers.sqlite3` (gitignored, ~20 MB, plus
+- **Database file:** `data/sers/sers.sqlite3` (gitignored, ~20 MB, plus
   hydrated VIX detail)
 - **Schema version:** 3
-- **Built from:** `data_raw/sers_aggregerad_rapport.json`
+- **Built from:** `data/sers/sers_aggregerad_rapport.json`
 - **Upstream endpoints:**
   `GET https://dvfisk.slu.se/api/V1/sers/data-aggregerad/rapport` (aggregated
   snapshot) and `GET https://dvfisk.slu.se/api/V1/sers/data-vix/rapport` (per
@@ -24,22 +24,22 @@ values, then hydrate only those into `vix_sampling` (see
 ## Quick start
 
 ```bash
-python3 importer/fetch_sers.py          # snapshot -> data_raw/*.json
-python3 importer/build_db.py            # snapshot -> data_raw/sers.sqlite3
+python3 -m datasets.sers.fetch_sers          # snapshot -> data/sers/*.json
+python3 -m datasets.sers.build_db            # snapshot -> data/sers/sers.sqlite3
 
-python3 importer/sers_index.py info
-python3 importer/sers_index.py plan --limit 10
-python3 importer/sers_index.py hydrate 79080      # fetch one basin's VIX detail
-python3 importer/sers_index.py vix --basin 79080 --from-year 2020
+dvfisk sers info
+dvfisk sers plan --limit 10
+dvfisk sers hydrate 79080      # fetch one basin's VIX detail
+dvfisk sers vix --basin 79080 --from-year 2020
 ```
 
 Agents use the same queries through the MCP server; see
-[`agents.md`](agents.md).
+[`agents.md`](../agents.md).
 
 Any SQLite client works:
 
 ```bash
-sqlite3 -header -column data_raw/sers.sqlite3 \
+sqlite3 -header -column data/sers/sers.sqlite3 \
   "select lan, count(*) as n_sites from site group by lan order by n_sites desc;"
 ```
 
@@ -48,8 +48,8 @@ sqlite3 -header -column data_raw/sers.sqlite3 \
 ```
 DVFisk API
   └─ sers/data-aggregerad/rapport      (one JSON array, ~20 MB)
-       └─ data_raw/sers_aggregerad_rapport.json   source of truth
-            └─ data_raw/sers.sqlite3              derived, rebuildable
+       └─ data/sers/sers_aggregerad_rapport.json   source of truth
+            └─ data/sers/sers.sqlite3              derived, rebuildable
 ```
 
 `fetch_sers.py` writes a SHA-256 into `sers_aggregerad_rapport.meta.json`;
@@ -59,9 +59,9 @@ after every row count check passes; a failed build leaves no partial database.
 
 | Rebuild step | Command |
 |---|---|
-| Refresh the snapshot (needs network) | `python3 importer/fetch_sers.py --force` |
-| Rebuild an existing database | `python3 importer/build_db.py --rebuild` |
-| Build from a different snapshot | `python3 importer/build_db.py --data-dir <dir> --db <path>` |
+| Refresh the snapshot (needs network) | `python3 -m datasets.sers.fetch_sers --force` |
+| Rebuild an existing database | `python3 -m datasets.sers.build_db --rebuild` |
+| Build from a different snapshot | `python3 -m datasets.sers.build_db --data-dir <dir> --db <path>` |
 
 `build_db.py` refuses to overwrite an existing database without `--rebuild`.
 A rebuild replaces the whole file, so hydrated VIX detail is dropped and is
@@ -287,7 +287,7 @@ duplicates are rejected by the content hash instead.
 
 Refresh replaces the basin atomically: `DELETE WHERE basin_haro_nr = ?` then
 insert, in one `BEGIN IMMEDIATE` transaction, behind a per-basin file lock
-(`data_raw/locks/vix-<haro_nr>.lock`). Two processes hydrating the same basin
+(`data/sers/locks/vix-<haro_nr>.lock`). Two processes hydrating the same basin
 produce one download; the second waits and then reads the cache.
 
 A fully hydrated large basin is roughly 43 MB in the database (10,484 rows ×
@@ -297,8 +297,8 @@ you analyse.
 ### `vix_field`
 
 The dictionary behind `list_vix_fields()`: one row per detail field, built
-from `importer/vix_columns.py` (generated from the OpenAPI spec) and
-`importer/vix_labels.py` (hand-written translations and notes).
+from `datasets/sers/vix_columns.py` (generated from the OpenAPI spec) and
+`datasets/sers/vix_labels.py` (hand-written translations and notes).
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -311,7 +311,7 @@ from `importer/vix_columns.py` (generated from the OpenAPI spec) and
 Search it by name or label before writing SQL:
 
 ```bash
-python3 importer/sers_index.py fields --match täthet
+dvfisk sers fields --match täthet
 ```
 
 ## Views
@@ -516,7 +516,7 @@ order by v."år", v."fiskedatum";
 Any detail field can be added to the select list; look the name up first:
 
 ```bash
-python3 importer/sers_index.py fields --match abbor
+dvfisk sers fields --match abbor
 ```
 
 ```sql

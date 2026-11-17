@@ -10,21 +10,23 @@ tools return instead of tab-separated text. That is the escape hatch for an
 agent that can run commands but has no MCP connection.
 
 Usage:
-    python importer/sers_index.py info
-    python importer/sers_index.py counties
-    python importer/sers_index.py basins --min-year 2020
-    python importer/sers_index.py streams --lan Blekinge
-    python importer/sers_index.py resolve Rickleån
-    python importer/sers_index.py sites --basin 79080 --min-year 2020
-    python importer/sers_index.py site --lokal-id 712567-174556
-    python importer/sers_index.py plan --min-year 2020
-    python importer/sers_index.py hydrate 79080
-    python importer/sers_index.py vix --basin 79080 --from-year 2000 --json
-    python importer/sers_index.py vix --basin 79080 --fields abbor,viXh
-    python importer/sers_index.py fields --match täthet
+    dvfisk sers info
+    dvfisk sers counties
+    dvfisk sers basins --min-year 2020
+    dvfisk sers streams --lan Blekinge
+    dvfisk sers resolve Rickleån
+    dvfisk sers sites --basin 79080 --min-year 2020
+    dvfisk sers site --lokal-id 712567-174556
+    dvfisk sers plan --min-year 2020
+    dvfisk sers hydrate 79080
+    dvfisk sers vix --basin 79080 --from-year 2000 --json
+    dvfisk sers vix --basin 79080 --fields abbor,viXh
+    dvfisk sers fields --match täthet
+
+    (equivalently: python3 -m datasets.sers.sers_index ...)
 
 Environment:
-    SERS_DB        database path (default: <repo>/data_raw/sers.sqlite3)
+    SERS_DB        database path (default: data/sers/sers.sqlite3)
     SERS_OFFLINE=1 refuse network fetches in ``hydrate``
 """
 from __future__ import annotations
@@ -35,7 +37,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import sers_core as core
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from datasets.sers import sers_core as core
 
 
 def _emit(payload: dict[str, Any], *, as_json: bool, key: str | None) -> None:

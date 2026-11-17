@@ -5,16 +5,18 @@
 # back to python3. stdout belongs to the MCP transport, so every message here
 # goes to stderr.
 #
-#   importer/run_mcp.sh
+#   datasets/sers/run_mcp.sh
+#   dvfisk-mcp sers
 #
 # Environment:
 #   SERS_DB, SERS_OFFLINE, SERS_ALLOW_REFRESH -- see docs/agents.md
+#   DVFISK_PYTHON (or legacy SERS_PYTHON) -- interpreter override
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo="$(dirname "$here")"
+repo="$(cd "$here/../.." && pwd)"
 
-python="${SERS_PYTHON:-}"
+python="${DVFISK_PYTHON:-${SERS_PYTHON:-}}"
 if [[ -z "$python" ]]; then
     if [[ -x "$repo/.venv/bin/python" ]]; then
         python="$repo/.venv/bin/python"
@@ -29,4 +31,5 @@ if ! "$python" -c "import mcp" >/dev/null 2>&1; then
     exit 1
 fi
 
-exec "$python" "$here/mcp_server.py" "$@"
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -m datasets.sers.mcp_server "$@"

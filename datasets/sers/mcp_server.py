@@ -16,12 +16,13 @@ Design rules that matter when several agents run at once:
 * **stdout is the protocol.** Log to stderr only.
 
 Environment:
-    SERS_DB             database path (default: <repo>/data_raw/sers.sqlite3)
+    SERS_DB             database path (default: data/sers/sers.sqlite3)
     SERS_OFFLINE=1      refuse network fetches; serve cache or fail
     SERS_ALLOW_REFRESH=1  enable the refresh_snapshot tool
 
 Run:
-    python3 importer/mcp_server.py
+    dvfisk-mcp sers
+    # or: python3 -m datasets.sers.mcp_server
 """
 from __future__ import annotations
 
@@ -29,9 +30,13 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
-import sers_core as core
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from datasets.sers import sers_core as core
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -318,7 +323,8 @@ def refresh_snapshot() -> dict[str, Any]:
                 "code": "forbidden",
                 "message": "refresh_snapshot is disabled in this server",
                 "hint": "start the server with SERS_ALLOW_REFRESH=1, or run "
-                "importer/fetch_sers.py and importer/build_db.py --rebuild",
+                "python3 -m datasets.sers.fetch_sers && "
+                "python3 -m datasets.sers.build_db --rebuild",
             }
         }
     return _call(core.refresh_snapshot)
@@ -337,10 +343,10 @@ def snapshot_resource() -> str:
 @server.resource("sers://schema", mime_type="text/markdown")
 def schema_resource() -> str:
     """Table and column reference for the local index."""
-    path = core.repo_root() / "docs" / "database.md"
+    path = core.repo_root() / "docs" / "sers" / "database.md"
     if path.exists():
         return path.read_text(encoding="utf-8")
-    return "# SERS schema\n\nSee docs/database.md in the repository.\n"
+    return "# SERS schema\n\nSee docs/sers/database.md in the repository.\n"
 
 
 @server.resource("sers://guide", mime_type="text/markdown")

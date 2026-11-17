@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Query a DVFisk dataset from a shell.
+#
+#   dvfisk sers info
+#   dvfisk sers sites --vattendrag "Rickleån"
+#   dvfisk sers fields --match täthet
+#
+# Runs the dataset's CLI module from the repository, so the working directory
+# does not matter and no absolute repo path is needed in agent configs.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+repo="$(dirname "$here")"
+
+python="${DVFISK_PYTHON:-}"
+if [[ -z "$python" ]]; then
+    if [[ -x "$repo/.venv/bin/python" ]]; then
+        python="$repo/.venv/bin/python"
+    else
+        python="python3"
+    fi
+fi
+
+dataset="${1:-}"
+case "$dataset" in
+    sers)
+        module="datasets.sers.sers_index"
+        ;;
+    -h|--help|help)
+        echo "usage: dvfisk <dataset> <command> [options]" >&2
+        echo "datasets: sers" >&2
+        exit 0
+        ;;
+    "")
+        echo "usage: dvfisk <dataset> <command> [options]" >&2
+        echo "datasets: sers" >&2
+        exit 2
+        ;;
+    *)
+        echo "dvfisk: unknown dataset '$dataset' (available: sers)" >&2
+        exit 2
+        ;;
+esac
+shift
+
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -m "$module" "$@"

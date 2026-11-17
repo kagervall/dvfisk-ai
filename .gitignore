@@ -1,15 +1,12 @@
-# Raw and derived artifacts, rebuilt by importer/fetch_sers.py and
-# importer/build_db.py. Data does not belong in git.
-data_raw/
+# Raw and derived artifacts, rebuilt by datasets/sers/fetch_sers.py and
+# datasets/sers/build_db.py. Data does not belong in git.
+data/
 
 __pycache__/
 *.py[cod]
 
 # Editor backups
 *~
-
-# Legacy generated CSV (replaced by data_raw/sers_aggregerad_rapport.json)
-importer/report.csv
 
 # Local virtualenv used to test the MCP server
 .venv/

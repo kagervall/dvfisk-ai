@@ -4,7 +4,7 @@
     "servers": {
       "sers": {
         "type": "local",
-        "command": ["bash", "./importer/run_mcp.sh"],
+        "command": ["bash", "./datasets/sers/run_mcp.sh"],
         "cwd": "."
       }
     }

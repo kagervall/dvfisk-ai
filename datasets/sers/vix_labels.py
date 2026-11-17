@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from vix_columns import VIX_NAMES, VIX_TYPES
+from .vix_columns import VIX_NAMES, VIX_TYPES
 
 
 class Label(NamedTuple):

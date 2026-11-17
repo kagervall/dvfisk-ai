@@ -5,7 +5,7 @@ description: Elfiske (SERS) från SLU DVFisk – lokaler, lokal_id, VIX-index oc
 
 # SERS elfiske
 
-Lokalt SQLite-index (`data_raw/sers.sqlite3`) med 24 967 lokaler från 1951–2025,
+Lokalt SQLite-index (`data/sers/sers.sqlite3`) med 24 967 lokaler från 1951–2025,
 plus VIX-detalj som hämtas per huvudavrinningsområde och cachas. Verktygen är
 MCP-verktyg med namnen nedan. Körs de inte, finns CLI-alternativet längst ner.
 
@@ -185,12 +185,12 @@ avrinningsområden. Saknas VIX för året (ännu inte beräknat) finns fiskeåre
 Samma svar som JSON, för agenter som bara kan köra kommandon:
 
 ```sh
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py resolve "Rickleån" --json
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py sites --vattendrag "Rickleån" --json
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py hydrate 24000 --json
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py vix --vattendrag "Rickleån" --from-year 2016 --json
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py vix --basin 24000 --fields abbor,viXh --json
-python3 /home/anders/Private/Hermes/SERS/importer/sers_index.py fields --match täthet
+dvfisk sers resolve "Rickleån" --json
+dvfisk sers sites --vattendrag "Rickleån" --json
+dvfisk sers hydrate 24000 --json
+dvfisk sers vix --vattendrag "Rickleån" --from-year 2016 --json
+dvfisk sers vix --basin 24000 --fields abbor,viXh --json
+dvfisk sers fields --match täthet
 ```
 
 `SERS_OFFLINE=1` stoppar nätverkshämtning; `SERS_DB` pekar ut en annan databas.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build a queryable SQLite database from the aggregated SERS JSON snapshot.
 
-Input:  data_raw/sers_aggregerad_rapport.json  (from fetch_sers.py)
-Output: data_raw/sers.sqlite3
+Input:  data/sers/sers_aggregerad_rapport.json  (from fetch_sers.py)
+Output: data/sers/sers.sqlite3
 
 Grain, as returned by the API:
 
@@ -22,8 +22,8 @@ Two limitations are deliberate and documented in the schema:
   value count are stored, and only ``senasteVIX`` is parsed into a value/class.
 
 Usage:
-    python importer/build_db.py
-    python importer/build_db.py --rebuild
+    python3 -m datasets.sers.build_db
+    python3 -m datasets.sers.build_db --rebuild
 """
 from __future__ import annotations
 
@@ -34,11 +34,14 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-from vix_columns import SCHEMA_VERSION, VIX_FIELDS, quote
-from vix_labels import field_label
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from dvfisk.db import dataset_data_dir, utc_now
+from datasets.sers.vix_columns import SCHEMA_VERSION, VIX_FIELDS, quote
+from datasets.sers.vix_labels import field_label
 
 REPORT_NAME = "sers_aggregerad_rapport.json"
 META_NAME = "sers_aggregerad_rapport.meta.json"
@@ -187,7 +190,8 @@ CREATE TABLE vix_cache (
 );
 
 --: Dictionary of the detail columns, so an agent can find a field before
---: writing a query. Filled from importer/vix_columns.py and vix_labels.py.
+--: writing a query. Filled from datasets/sers/vix_columns.py and
+--: vix_labels.py.
 CREATE TABLE vix_field (
     name     TEXT PRIMARY KEY,
     sql_type TEXT NOT NULL,
@@ -231,19 +235,6 @@ def vix_sampling_schema() -> str:
 
 
 SCHEMA = SCHEMA + vix_sampling_schema()
-
-
-def repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
-
-
-def utc_now() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
 
 
 def as_int(value: object) -> int | None:
@@ -530,8 +521,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=repo_root() / "data_raw",
-        help="Directory holding the JSON snapshot (default: <repo>/data_raw)",
+        default=dataset_data_dir("sers"),
+        help="Directory holding the JSON snapshot (default: data/sers)",
     )
     parser.add_argument(
         "--db",
@@ -553,7 +544,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not report_path.exists():
         print(
-            f"error: {report_path} not found; run importer/fetch_sers.py first",
+            f"error: {report_path} not found; run "
+            "'python3 -m datasets.sers.fetch_sers' first",
             file=sys.stderr,
         )
         return 1

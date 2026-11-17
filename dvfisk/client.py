@@ -1,4 +1,8 @@
-"""Client for the SLU DVFisk API (https://dvfisk.slu.se/api/V1).
+"""Transport for the SLU DVFisk API (https://dvfisk.slu.se/api/V1).
+
+One client serves every DVFisk dataset. The SERS methods live here today;
+NORS and KUL belong in the same class because they share the session, retry
+policy, streaming response handling, and error types.
 
 The API is documented by its OpenAPI spec at
 ``https://dvfisk.slu.se/swagger/v1/swagger.json``. Query parameter names and
@@ -14,7 +18,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-USER_AGENT = "dvfisk-python-client/0.2.0"
+USER_AGENT = "dvfisk-ai/0.1"
 
 
 class DVFiskError(Exception):

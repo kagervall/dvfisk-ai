@@ -23,13 +23,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from dvfisk import DVFiskClient, DVFiskError
-from vix_columns import SCHEMA_VERSION, VIX_FIELDS, VIX_NAMES, VIX_SQL, VIX_TYPES
+from dvfisk.client import DVFiskClient, DVFiskError
+from dvfisk.db import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    ApiError as SersApiError,
+    InvalidFilter as SersInvalidFilter,
+    NotFound as SersNotFound,
+    SchemaMismatch as SersSchemaMismatch,
+    ToolError as SersError,
+    Unavailable as SersUnavailable,
+    clamp as _clamp,
+    connect as _connect,
+    data_version,
+    dataset_data_dir,
+    is_offline,
+    meta as _meta,
+    repo_root,
+    rows as _rows,
+    utc_now,
+)
+from datasets.sers.vix_columns import (
+    SCHEMA_VERSION,
+    VIX_FIELDS,
+    VIX_NAMES,
+    VIX_SQL,
+    VIX_TYPES,
+)
 
 DB_NAME = "sers.sqlite3"
-DEFAULT_LIMIT = 200
-MAX_LIMIT = 1000
 DEFAULT_VIX_MAX_AGE_HOURS = 24 * 7
+BUILD_COMMAND = "python3 -m datasets.sers.build_db"
 
 # The VIX detail endpoint reports the class as an integer 1-5, while the
 # aggregated endpoint reports it as a letter. Verified against overlapping
@@ -43,109 +67,32 @@ VIX_KLASS_LABELS = {
 }
 
 
-class SersError(Exception):
-    """Base exception for errors raised by the SERS core layer."""
-
-    code = "error"
-
-    def __init__(self, message: str, hint: str | None = None) -> None:
-        super().__init__(message)
-        self.hint = hint
-
-
-class SersNotFound(SersError):
-    code = "not_found"
-
-
-class SersInvalidFilter(SersError):
-    code = "invalid_filter"
-
-
-class SersApiError(SersError):
-    code = "api_unavailable"
-
-
-class SersUnavailable(SersError):
-    code = "unavailable"
-
-
-class SersSchemaMismatch(SersUnavailable):
-    """The database was built by a different version of this code."""
-
-    code = "schema_mismatch"
-
-
 # ---------------------------------------------------------------------------
 # Paths and connections
 # ---------------------------------------------------------------------------
-
-
-def repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
 
 
 def default_db_path() -> Path:
     override = os.environ.get("SERS_DB")
     if override:
         return Path(override).expanduser()
-    return repo_root() / "data_raw" / DB_NAME
+    return dataset_data_dir("sers") / DB_NAME
 
 
 def offline() -> bool:
-    return os.environ.get("SERS_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
+    return is_offline("sers")
 
 
 def connect(db_path: Path | None = None, *, readonly: bool = True) -> sqlite3.Connection:
     path = Path(db_path).expanduser() if db_path else default_db_path()
-    if not path.exists():
-        raise SersUnavailable(
-            f"database not found: {path} (run importer/fetch_sers.py and "
-            "importer/build_db.py, or set SERS_DB)"
-        )
-
-    if readonly:
-        connection = sqlite3.connect(
-            path.resolve().as_uri() + "?mode=ro",
-            uri=True,
-            timeout=5.0,
-        )
-    else:
-        connection = sqlite3.connect(path, timeout=30.0)
-
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 5000")
-    if readonly:
-        connection.execute("PRAGMA query_only = ON")
-    _assert_schema(connection, path)
-    return connection
-
-
-def _assert_schema(connection: sqlite3.Connection, path: Path) -> None:
-    """Refuse to read a database built by incompatible code.
-
-    A stale file would not fail loudly: it would answer with columns that have
-    been renamed or dropped. Failing here keeps the mistake at the boundary.
-    """
-    try:
-        row = connection.execute(
-            "SELECT value FROM meta WHERE key = 'schema_version'"
-        ).fetchone()
-    except sqlite3.Error as exc:
-        raise SersSchemaMismatch(
-            f"{path} has no schema metadata ({exc}); "
-            "it is not a SERS database",
-            "point SERS_DB at data_raw/sers.sqlite3, or build one with "
-            "importer/build_db.py",
-        ) from None
-
-    version = row[0] if row else None
-    if version != SCHEMA_VERSION:
-        raise SersSchemaMismatch(
-            f"{path} is schema v{version or '?'}, this code needs "
-            f"v{SCHEMA_VERSION}",
-            "run python3 importer/build_db.py --rebuild, then rehydrate the "
-            "basins you need",
-        )
+    return _connect(
+        path,
+        expected_schema=SCHEMA_VERSION,
+        dataset="SERS",
+        env_var="SERS_DB",
+        build_command=BUILD_COMMAND,
+        readonly=readonly,
+    )
 
 
 @contextmanager
@@ -169,36 +116,9 @@ def _table_exists(connection: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
-def _rows(cursor: sqlite3.Cursor) -> list[dict[str, Any]]:
-    return [dict(row) for row in cursor.fetchall()]
-
-
-def _clamp(limit: int | None, default: int = DEFAULT_LIMIT) -> int:
-    if limit is None:
-        return default
-    return max(1, min(int(limit), MAX_LIMIT))
-
-
 # ---------------------------------------------------------------------------
 # Snapshot metadata
 # ---------------------------------------------------------------------------
-
-
-def _meta(connection: sqlite3.Connection) -> dict[str, str]:
-    return {
-        row["key"]: row["value"]
-        for row in connection.execute("SELECT key, value FROM meta")
-    }
-
-
-def data_version(connection: sqlite3.Connection) -> dict[str, Any]:
-    """Compact provenance block attached to every tool response."""
-    meta = _meta(connection)
-    return {
-        "built_at": meta.get("built_at"),
-        "source_sha256": (meta.get("source_sha256") or "")[:12] or None,
-        "schema_version": meta.get("schema_version"),
-    }
 
 
 def snapshot_info(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -963,15 +883,6 @@ def fetch_plan(
 # ---------------------------------------------------------------------------
 
 
-def _utc_now() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-
-
 def _age_hours(stamp: str | None) -> float | None:
     if not stamp:
         return None
@@ -1250,7 +1161,7 @@ def hydrate_basin(
             if year is not None
         ]
         warnings = _vix_warnings(payload)
-        fetched_at = _utc_now()
+        fetched_at = utc_now()
 
         connection = connect(db_path, readonly=False)
         try:
@@ -1428,7 +1339,7 @@ def list_vix_fields(
     if not _table_exists(connection, "vix_field"):
         raise SersUnavailable(
             "this database has no vix_field table; rebuild it with "
-            "importer/build_db.py --rebuild"
+            "python3 -m datasets.sers.build_db --rebuild"
         )
 
     where = "1 = 1"
@@ -1485,12 +1396,21 @@ def refresh_snapshot(db_path: Path | None = None, *, timeout: float = 300.0) -> 
     target = Path(db_path).expanduser() if db_path else default_db_path()
     environment["SERS_DB"] = str(target)
 
-    build = [sys.executable, str(root / "importer" / "build_db.py"), "--rebuild"]
-    # build_db.py takes --db explicitly; it does not read SERS_DB itself.
-    build += ["--db", str(target)]
+    environment["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(root), environment.get("PYTHONPATH")])
+    )
 
+    build = [
+        sys.executable,
+        "-m",
+        "datasets.sers.build_db",
+        "--rebuild",
+        # build_db.py takes --db explicitly; it does not read SERS_DB itself.
+        "--db",
+        str(target),
+    ]
     steps = [
-        ("fetch", [sys.executable, str(root / "importer" / "fetch_sers.py"), "--force"]),
+        ("fetch", [sys.executable, "-m", "datasets.sers.fetch_sers", "--force"]),
         ("build", build),
     ]
     output: list[str] = []

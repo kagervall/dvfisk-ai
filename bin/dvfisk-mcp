@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Start a DVFisk dataset MCP server on stdio.
+#
+#   dvfisk-mcp sers
+#
+# One process per dataset. The dataset launcher picks the repository venv and
+# the right module, so MCP client configs only need this command name.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+repo="$(dirname "$here")"
+
+dataset="${1:-}"
+case "$dataset" in
+    sers)
+        shift
+        exec bash "$repo/datasets/sers/run_mcp.sh" "$@"
+        ;;
+    -h|--help|help)
+        echo "usage: dvfisk-mcp <dataset>" >&2
+        echo "datasets: sers" >&2
+        exit 0
+        ;;
+    "")
+        echo "usage: dvfisk-mcp <dataset>" >&2
+        echo "datasets: sers" >&2
+        exit 2
+        ;;
+    *)
+        echo "dvfisk-mcp: unknown dataset '$dataset' (available: sers)" >&2
+        exit 2
+        ;;
+esac

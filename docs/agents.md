@@ -1,12 +1,12 @@
 # Using SERS from an AI agent
 
 The SERS index is exposed two ways over the same code path
-(`importer/sers_core.py`):
+(`datasets/sers/sers_core.py`):
 
 | Surface | For | Entry point |
 |---|---|---|
-| MCP server (stdio) | Hermes, opencode, any MCP client | `importer/mcp_server.py` |
-| CLI | Humans, and agents that can only run shell commands | `importer/sers_index.py` |
+| MCP server (stdio) | Hermes, opencode, any MCP client | `dvfisk-mcp sers` |
+| CLI | Humans, and agents that can only run shell commands | `dvfisk sers` |
 
 They return the same JSON, so an answer produced through MCP and an answer
 produced through the CLI cannot disagree.
@@ -18,7 +18,7 @@ user question
    │
    ├─ resolve_name("Rickleån")          → county / basin / stream / site, exactly spelled
    ├─ find_sites(vattendrag="Rickleån") → lokal_id + provplats_id + has_detail
-   ├─ hydrate_basin(24000)              → one API fetch, cached forever (per basin)
+   ├─ hydrate_basin(24000)              → one API fetch, cached 168 h per basin
    └─ vix_series(lokal_id=…)            → per-year VIX, from SQLite, milliseconds
 ```
 
@@ -58,7 +58,7 @@ Four rules follow from this:
 Resources, for the schema and conventions rather than tool output:
 
 - `sers://snapshot` — current metadata as JSON
-- `sers://schema` — `docs/database.md`
+- `sers://schema` — `docs/sers/database.md`
 - `sers://guide` — this document
 
 ## Response shape
@@ -116,8 +116,8 @@ Failures return an error envelope instead of throwing:
 Codes: `invalid_filter`, `not_found`, `unavailable`, `schema_mismatch`,
 `api_unavailable`, `forbidden`, `internal_error`. `schema_mismatch` means the
 database was built by a different version of the importer; rebuild it with
-`python3 importer/build_db.py --rebuild`, then rehydrate the basins you need. A `hint` is present when the server knows a
-better value to try.
+`python3 -m datasets.sers.build_db --rebuild`, then rehydrate the basins you
+need. A `hint` is present when the server knows a better value to try.
 
 ## When a name resolves to several places
 
@@ -214,17 +214,32 @@ unknown class code is stored verbatim and reported in the hydration response's
 
 ## Registration
 
-### opencode
-
-V2 puts servers under `mcp.servers`. Use the CLI so existing config is
-preserved:
+Two launchers on `PATH` are the only thing an MCP client or a shell needs:
 
 ```sh
-opencode mcp add sers --global -- /home/anders/Private/Hermes/SERS/importer/run_mcp.sh
+dvfisk sers …       # CLI
+dvfisk-mcp sers     # MCP server on stdio
+```
+
+They live in `bin/` and find the repository from their own location, so no
+config needs a repository path, a `cwd`, or a virtualenv path. Install them
+once per machine:
+
+```sh
+ln -sfn "$PWD/bin/dvfisk" ~/.local/bin/dvfisk
+ln -sfn "$PWD/bin/dvfisk-mcp" ~/.local/bin/dvfisk-mcp
+```
+
+`~/.local/bin` is normally on `PATH`; verify with `command -v dvfisk-mcp`.
+
+### opencode
+
+```sh
+opencode mcp add sers --global -- dvfisk-mcp sers
 opencode mcp list
 ```
 
-The equivalent config, if you prefer to edit it:
+The equivalent config:
 
 ```jsonc
 {
@@ -232,36 +247,27 @@ The equivalent config, if you prefer to edit it:
     "servers": {
       "sers": {
         "type": "local",
-        "command": ["bash", "/home/anders/Private/Hermes/SERS/importer/run_mcp.sh"],
-        "cwd": "/home/anders/Private/Hermes/SERS",
-        "environment": { "SERS_DB": "/home/anders/Private/Hermes/SERS/data_raw/sers.sqlite3" }
+        "command": ["dvfisk-mcp", "sers"]
       }
     }
   }
 }
 ```
 
-`command[0]` must be an executable opencode can find — a relative path such as
-`./importer/run_mcp.sh` is not resolved and fails with `PermissionDenied`. Either
-use `bash` plus a path, as above, or an absolute path to the script.
-
-For a project-local registration, drop `--global` and run it inside the
-project; the server is then written to that project's `opencode.json`. This
-repository ships `.opencode/opencode.json` with `sers` already registered and
-`skills` pointing at `./skills`, so opening the repository is enough.
+This repository ships `.opencode/opencode.json` with `sers` registered and
+`skills` pointing at `./skills`, so opening the repository is enough. That
+project entry uses `bash ./datasets/sers/run_mcp.sh` so it also works on a
+machine where the launchers are not installed yet.
 
 ### Hermes
 
 Hermes reads MCP servers from `mcp_servers` in `~/.hermes/config.yaml`, and
-skills from `~/.hermes/skills/` plus any `skills.external_dirs`. It does not
-read `.opencode/opencode.json`, so SERS needs one registration and one skill
-entry of its own.
+skills from `~/.hermes/skills/` plus any `skills.external_dirs`.
 
 **1. Build the virtualenv once** (the MCP server imports the `mcp` package,
 which is not in the system Python):
 
 ```sh
-cd /home/anders/Private/Hermes/SERS
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
@@ -271,24 +277,17 @@ python3 -m venv .venv
 ```yaml
 mcp_servers:
   sers:
-    command: "bash"
-    args: ["/home/anders/Private/Hermes/SERS/importer/run_mcp.sh"]
-    env:
-      SERS_DB: "/home/anders/Private/Hermes/SERS/data_raw/sers.sqlite3"
+    command: "dvfisk-mcp"
+    args: ["sers"]
     timeout: 120
     supports_parallel_tool_calls: true
 ```
 
-- `command` must be an executable on `PATH` (`bash`, `python3`, or an absolute
-  path). A bare relative script such as `./importer/run_mcp.sh` is not resolved
-  and fails at startup — the same trap as opencode.
-- Absolute paths in `args` keep the entry independent of the session's working
-  directory. `run_mcp.sh` finds the repository from its own location, so no
-  `cwd` is needed.
-- Hermes passes only this `env` block plus a safe baseline to a stdio server, so
-  an exported `SERS_DB` in your shell never arrives. Put it here if the database
-  lives outside the repository; the default is already correct. Add
-  `SERS_OFFLINE: "1"` to make network fetches impossible for the agent.
+- `dvfisk-mcp` must be on `PATH`; `~/.local/bin` already is.
+- Hermes passes only this `env` block plus a safe baseline to a stdio server.
+  The database default is `data/sers/sers.sqlite3`; set `SERS_DB` only if it
+  lives elsewhere. Add `SERS_OFFLINE: "1"` to make network fetches impossible
+  for the agent.
 - `timeout: 120` leaves room for `hydrate_basin` (one API request per basin,
   ~7 s worst case). `supports_parallel_tool_calls` is safe: reads are read-only
   per call, and hydration is serialized per basin by a file lock.
@@ -296,7 +295,7 @@ mcp_servers:
 The CLI equivalent writes the same entry, but only `command`/`args`:
 
 ```sh
-hermes mcp add sers --command bash --args /home/anders/Private/Hermes/SERS/importer/run_mcp.sh
+hermes mcp add sers --command dvfisk-mcp --args sers
 ```
 
 **3. Point Hermes at the skill.** Either add the repository's skill directory
@@ -305,13 +304,13 @@ to the config (keeps `git pull` as the only update step):
 ```yaml
 skills:
   external_dirs:
-    - /home/anders/Private/Hermes/SERS/skills
+    - /path/to/dvfisk-ai/skills
 ```
 
 or symlink the single skill into the profile:
 
 ```sh
-ln -s /home/anders/Private/Hermes/SERS/skills/sers ~/.hermes/skills/sers
+ln -s /path/to/dvfisk-ai/skills/sers ~/.hermes/skills/sers
 ```
 
 Do not copy `SKILL.md`: the copy will drift from the repository.
@@ -338,10 +337,10 @@ session, and a rebuilt database is visible on the next tool call.
 Without MCP, the CLI is a complete substitute:
 
 ```sh
-python3 importer/sers_index.py resolve "Rickleån" --json
-python3 importer/sers_index.py sites --vattendrag "Rickleån" --json
-python3 importer/sers_index.py hydrate 24000 --json
-python3 importer/sers_index.py vix --vattendrag "Rickleån" --from-year 2016 --json
+dvfisk sers resolve "Rickleån" --json
+dvfisk sers sites --vattendrag "Rickleån" --json
+dvfisk sers hydrate 24000 --json
+dvfisk sers vix --vattendrag "Rickleån" --from-year 2016 --json
 ```
 
 Every CLI command accepts `--json` and prints exactly the MCP response.
@@ -350,7 +349,7 @@ Every CLI command accepts `--json` and prints exactly the MCP response.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SERS_DB` | `<repo>/data_raw/sers.sqlite3` | Database path. Set it if the server runs outside the repo. |
+| `SERS_DB` | `data/sers/sers.sqlite3` | Database path. Set it if the database lives outside the repository. |
 | `SERS_OFFLINE` | unset | `1` refuses network fetches. `hydrate_basin` then serves cache or returns `api_unavailable`. Local queries always work. |
 | `SERS_ALLOW_REFRESH` | unset | `1` enables `refresh_snapshot`. Leave unset so an agent cannot rebuild the index mid-analysis. |
 
@@ -361,7 +360,7 @@ The server is stateless and safe to run once per agent:
 - **Reads** open the database read-only, per call. A rebuild by
   `build_db.py` becomes visible on the next query, not on the next restart.
 - **Writes** (hydration) are serialized per basin by a file lock in
-  `data_raw/locks/` plus `BEGIN IMMEDIATE`. Two agents hydrating Göta älv at
+  `data/sers/locks/` plus `BEGIN IMMEDIATE`. Two agents hydrating Göta älv at
   the same time produce one download; the second waits and reads.
 - **Cache freshness** is 168 hours per basin, so agents share hydration work
   instead of repeating it. A normal call can therefore answer with data up to
@@ -376,7 +375,8 @@ The server is stateless and safe to run once per agent:
   "ever recorded here" unless answered from `vix_sampling`.
 - 916 sites have no `provplats_id` and cannot be joined to VIX detail; 162
   detail rows in the largest basin have no `provplats_id` and cannot be joined
-  to a site. Both are documented in [`database.md`](database.md).
+  to a site. Both are documented in
+[`database.md`](sers/database.md).
 - `lokal_id` is coordinate-derived and can change if a site is re-surveyed with
   corrected coordinates. Prefer `provplats_id` for a stable identity.
 - The database is a derived artifact. If a number has to be defensible, cite

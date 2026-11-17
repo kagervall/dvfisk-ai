@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the aggregated SERS report from DVFisk into ``data_raw/`` as JSON.
+"""Fetch the aggregated SERS report from DVFisk into ``data/sers/`` as JSON.
 
 JSON is the source of truth: the API already speaks JSON, so the snapshot is a
 lossless copy (no BOM, numeric types preserved, comma-delimited ``fiskeår`` /
@@ -7,9 +7,9 @@ lossless copy (no BOM, numeric types preserved, comma-delimited ``fiskeår`` /
 for eyeballing, but ``build_db.py`` reads the JSON.
 
 Usage:
-    python importer/fetch_sers.py            # skip if snapshot exists
-    python importer/fetch_sers.py --force    # always refetch
-    python importer/fetch_sers.py --csv      # also write a readable CSV
+    python3 -m datasets.sers.fetch_sers            # skip if snapshot exists
+    python3 -m datasets.sers.fetch_sers --force    # always refetch
+    python3 -m datasets.sers.fetch_sers --csv      # also write a readable CSV
 """
 from __future__ import annotations
 
@@ -19,10 +19,13 @@ import hashlib
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from dvfisk import DVFiskClient, DVFiskError
+from dvfisk.db import dataset_data_dir, utc_now
 
 REPORT_NAME = "sers_aggregerad_rapport.json"
 META_NAME = "sers_aggregerad_rapport.meta.json"
@@ -31,19 +34,6 @@ COUNTIES_NAME = "sers_lan.json"
 BASINS_NAME = "sers_huvudavrinningsomraden.json"
 
 ENDPOINT = "/sers/data-aggregerad/rapport"
-
-
-def repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
-
-
-def utc_now() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
 
 
 def sha256(payload: bytes) -> str:
@@ -96,8 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=repo_root() / "data_raw",
-        help="Output directory (default: <repo>/data_raw)",
+        default=dataset_data_dir("sers"),
+        help="Output directory (default: data/sers)",
     )
     parser.add_argument(
         "--force",
