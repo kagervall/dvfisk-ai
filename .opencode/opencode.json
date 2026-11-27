@@ -6,6 +6,11 @@
         "type": "local",
         "command": ["bash", "./datasets/sers/run_mcp.sh"],
         "cwd": "."
+      },
+      "nors": {
+        "type": "local",
+        "command": ["bash", "./datasets/nors/run_mcp.sh"],
+        "cwd": "."
       }
     }
   },

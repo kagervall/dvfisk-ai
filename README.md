@@ -1,13 +1,14 @@
 # dvfisk-ai
 
-Tools for the three **SLU DVFisk** monitoring datasets, starting with the
-**Swedish Electrofishing Register (SERS)**. One repository, one virtualenv, one
-shared library; one database and one MCP server per dataset.
+Tools for the three **SLU DVFisk** monitoring datasets: the **Swedish
+Electrofishing Register (SERS)**, **NORS** lake surveys, and (planned) coastal
+**KUL**. One repository, one virtualenv, one shared library; one database and
+one MCP server per dataset.
 
 | Dataset | Environment | Status |
 |---|---|---|
 | **SERS** | running water, electrofishing | implemented |
-| **NORS** | lakes, net fishing | planned |
+| **NORS** | lakes, net fishing | implemented |
 | **KUL** | coast, fyke/net fishing | planned |
 
 Each dataset keeps its own schema, build script, and tool names. The shared
@@ -30,6 +31,62 @@ DVFisk API
        └─ data/sers/sers.sqlite3           + vix_sampling, vix_cache
 ```
 
+## How NORS works
+
+NORS is small at the aggregate level: the whole report is about **4 MB and
+4,328 rows**, so it is indexed completely. Lake metadata, sampled years,
+species, the latest EQR8/Aindex/Eindex, area and depth are answered locally.
+The detail endpoints are fetched per lake on demand, because they have no year
+filter and one lake is the smallest useful slice.
+
+```
+DVFisk API
+  ├─ nors/data-aggregerad/rapport       one JSON array, ~4 MB
+  │    └─ data/nors/nors_aggregerad_rapport.json
+  │         └─ data/nors/nors.sqlite3   lake, lake_site, lake_year, lake_species
+  └─ nors/fangst|individ/rapport        per lake, on demand
+       └─ data/nors/nors.sqlite3        + fangst, individ, nors_cache
+```
+
+```bash
+# 1. Snapshot, reference lists, optional kommun -> sjö mapping
+python3 -m datasets.nors.fetch_nors
+
+# 2. Build the SQLite index
+python3 -m datasets.nors.build_db
+
+# 3. Query it
+dvfisk nors info
+dvfisk nors resolve Allgunnen
+dvfisk nors find --county Kalmar --min-year 2020
+dvfisk nors lake --key 631706-151419
+dvfisk nors series --key 631706-151419
+
+# 4. Fetch one lake's detail, then analyse locally
+dvfisk nors hydrate 631706-151419
+dvfisk nors species-summary --key 631706-151419 --year 2022
+dvfisk nors depth --key 631706-151419 --year 2022
+dvfisk nors hydrate 631706-151419 --individ
+dvfisk nors length --key 631706-151419 --species Abborre --year 2022
+
+# Cross-lake analysis: one request for every lake in a county
+dvfisk nors hydrate-county Kalmar
+dvfisk nors status --county Kalmar --index eqr8
+dvfisk nors compare 631706-151419 625881-143651 --year 2022
+dvfisk nors fields --match npue
+```
+
+`fetch_nors` skips existing snapshots unless you pass `--force`, and fetches
+the municipality mapping by default (`--no-municipalities` skips it).
+`build_db` refuses to replace an existing database unless you pass
+`--rebuild`. Every CLI command accepts `--json` and then prints the same
+response the MCP tools return.
+
+`hydrate_lake` fetches one lake. `hydrate_county` fetches every lake in a
+county in one request (0.4–30 MB of catch detail) for cross-lake analyses;
+individual fish are opt-in. Analysis tools use the county cache for lakes that
+have no individual cache.
+
 ## Requirements
 
 Python 3.10+ with `requests` and, for the MCP server, the MCP SDK:
@@ -41,7 +98,7 @@ python3 -m venv .venv
 
 `data/` is gitignored; every file in it is rebuilt by the commands below.
 
-## Usage
+## SERS usage
 
 The `dvfisk` launcher (see [Use from an AI agent](#use-from-an-ai-agent)) runs
 the dataset CLI from anywhere:
@@ -81,12 +138,16 @@ Any SQLite client works too:
 ```bash
 sqlite3 -header -column data/sers/sers.sqlite3 \
   "select lan, count(*) as n_sites from site group by lan order by n_sites desc;"
+
+sqlite3 -header -column data/nors/nors.sqlite3 \
+  "select county, count(*) as n_lakes from lake group by county order by n_lakes desc;"
 ```
 
 ## Use from an AI agent
 
-`datasets/sers/mcp_server.py` exposes the index over MCP (stdio) so Hermes,
-opencode, and other agents get the `lokal_id` lookup and VIX hydration as
+`datasets/sers/mcp_server.py` and `datasets/nors/mcp_server.py` expose each
+index over MCP (stdio) so Hermes, opencode, and other agents get the
+`lokal_id` lookup / VIX hydration and the lake / EQR8 / detail queries as
 typed tools instead of shell calls.
 
 Two launchers in `bin/` remove the repository path from every client config:
@@ -97,16 +158,19 @@ ln -sfn "$PWD/bin/dvfisk-mcp" ~/.local/bin/dvfisk-mcp
 
 # opencode: register once, globally
 opencode mcp add sers --global -- dvfisk-mcp sers
+opencode mcp add nors --global -- dvfisk-mcp nors
 opencode mcp list
 
-# Hermes: add the mcp_servers block from docs/agents.md to ~/.hermes/config.yaml
-# (and skills.external_dirs or a symlink so the skill is found), then:
+# Hermes: add the mcp_servers blocks from docs/agents.md and
+# docs/nors/agents.md to ~/.hermes/config.yaml (and skills.external_dirs or a
+# symlink so the skills are found), then:
 hermes mcp test sers
+hermes mcp test nors
 ```
 
-Within this repository the server is already registered in
-`.opencode/opencode.json`, and `skills/sers/SKILL.md` is discovered as a skill.
-Both agents get the same workflow:
+Within this repository both servers are already registered in
+`.opencode/opencode.json`, and `skills/sers/SKILL.md` plus
+`skills/nors/SKILL.md` are discovered as skills. SERS gets this workflow:
 
 ```
 resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_series(...)
@@ -121,9 +185,38 @@ resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_s
 | `vix_series` | Per-year VIX and fish densities, from SQLite; `fields` selects exactly the columns returned |
 | `snapshot_info` | Data age, hash, hydrated basins |
 
+NORS gets the lake-first workflow:
+
+```
+resolve_name("Allgunnen") → find_lakes / get_lake → lake_series
+  → hydrate_lake(lake_key) → species_summary / depth_summary
+  → hydrate_lake(lake_key, include_individ=True) → length_distribution
+```
+
+For cross-lake analysis, swap the lake step for `hydrate_county(county)` and
+use `status_summary` / `compare_lakes`.
+
+| NORS tool | Purpose |
+|---|---|
+| `resolve_name` | Exact county, basin, lake, species, or sub-site; flags ambiguity |
+| `find_lakes` | **The lake lookup.** Metadata, years, latest EQR8, `has_fangst` |
+| `get_lake` | One lake, all sub-sites, years, species, hydration status |
+| `lake_series` | Per-year EQR8 and, after hydration, NPUE/WPUE/species richness |
+| `hydrate_lake` | One lake; catch detail by default, individ opt-in |
+| `hydrate_county` | One county in one request, for cross-lake analyses |
+| `species_summary` | Per-species count, weight, share and CPUE |
+| `depth_summary` | Catch per depth zone, matching the NORS report table |
+| `length_distribution` | Histogram and geometric mean from individual fish |
+| `catch_rows` | Raw net or fish rows, field-selectable |
+| `status_summary` | Counts per EQR8/Aindex/Eindex class plus missing |
+| `compare_lakes` | Two to ten lakes side by side |
+| `list_fields` | The column dictionary for `npue_3`, `nMört131_140`, `b_P`, … |
+| `snapshot_info` | Data age, hash, and hydrated lakes |
+
 Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
-`SERS_ALLOW_REFRESH`), response shapes, and multi-agent concurrency are in
-[docs/agents.md](docs/agents.md).
+`SERS_ALLOW_REFRESH`, and the `NORS_*` equivalents), response shapes, and
+multi-agent concurrency are in [docs/agents.md](docs/agents.md) and
+[docs/nors/agents.md](docs/nors/agents.md).
 
 ## Layout
 
@@ -143,12 +236,23 @@ Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
 | `bin/dvfisk` | `PATH` launcher: `dvfisk <dataset> <command>` |
 | `bin/dvfisk-mcp` | `PATH` launcher: `dvfisk-mcp <dataset>` |
 | `skills/sers/SKILL.md` | Agent skill: when and how to use the tools |
-| `docs/agents.md` | Agent integration guide and registration |
+| `docs/agents.md` | SERS agent integration guide and registration |
 | `docs/sers/database.md` | Schema reference, limitations, and example queries |
 | `tests/test_sers_core.py` | Core-layer tests, including a two-writer hydration test |
+| `datasets/nors/fetch_nors.py` | Fetches the aggregate snapshot, reference lists, and optional municipality map |
+| `datasets/nors/build_db.py` | Builds `data/nors/nors.sqlite3` from the snapshot |
+| `datasets/nors/nors_labels.py` | Field labels, units, notes, and species aliases |
+| `datasets/nors/nors_core.py` | Lake query and detail-hydration layer shared by the CLI and MCP server |
+| `datasets/nors/nors_index.py` | CLI over `nors_core` |
+| `datasets/nors/mcp_server.py` | NORS MCP server (stdio) |
+| `datasets/nors/run_mcp.sh` | Dataset launcher used by `dvfisk-mcp` and the project config |
+| `skills/nors/SKILL.md` | NORS agent skill |
+| `docs/nors/agents.md` | NORS agent integration guide and registration |
+| `docs/nors/database.md` | NORS schema reference, limitations, and example queries |
+| `tests/test_nors_core.py` | NORS core and hydration tests |
 
-One database per dataset (`data/sers/sers.sqlite3`, later
-`data/nors/nors.sqlite3` and `data/kul/kul.sqlite3`) keeps rebuilds and
+One database per dataset (`data/sers/sers.sqlite3`,
+`data/nors/nors.sqlite3`, later `data/kul/kul.sqlite3`) keeps rebuilds and
 hydration independent: a NORS schema change must not drop hydrated SERS detail.
 
 ## Tests
@@ -158,8 +262,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 The hydration tests stub the DVFisk client and use a temporary database, so
-they need no network. The snapshot tests run against
-`data/sers/sers.sqlite3` and skip when it has not been built.
+they need no network. The snapshot tests run against `data/sers/sers.sqlite3`
+and `data/nors/nors.sqlite3` and skip when those databases have not been built.
 
 ## Data notes
 
@@ -181,3 +285,24 @@ they need no network. The snapshot tests run against
 
 See [docs/sers/database.md](docs/sers/database.md) for the full schema, column
 definitions, provenance, and limitations.
+
+### NORS notes
+
+- The aggregate returns **one row per lake and sub-site**, not per year.
+  `allaFiskeår` is exploded into `lake_year`; `fångadeArter` into
+  `lake_species`. Species are a union across years.
+- `eqR8` is the latest value only. `allaEQR8` is mapped to years only when its
+  value count equals the year count; otherwise `eqr8_mapping` says `unknown`.
+- `npueTot`/`wpueTot` are **benthic-net** figures; pelagic nets are excluded.
+- `npue_3` … `npue75_` are benthic NPUE per depth zone, not length classes.
+- `nMört_*` counts roach in 10 mm classes below 150 mm.
+- The aggregate says `Gers`/`Benlöja`; the detail says `Gärs`/`Löja`. A species
+  alias table makes both spellings work.
+- A lake can have many sub-sites (Vättern 36). Use `lake_key` and `lokal`.
+- `hydrate_county` fetches every lake in a county in one request and the
+  analysis tools reuse that cache; `hydrate_lake` stays the right choice for
+  one lake.
+- `NORGE` has no detail endpoint, and 2026 data may be provisional.
+
+See [docs/nors/database.md](docs/nors/database.md) for the full NORS schema and
+limitations.

@@ -1,5 +1,8 @@
 # Using SERS from an AI agent
 
+> NORS has its own guide: [nors/agents.md](nors/agents.md). The SERS tools and
+> environment variables below are SERS-specific.
+
 The SERS index is exposed two ways over the same code path
 (`datasets/sers/sers_core.py`):
 

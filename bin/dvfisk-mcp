@@ -16,18 +16,22 @@ case "$dataset" in
         shift
         exec bash "$repo/datasets/sers/run_mcp.sh" "$@"
         ;;
+    nors)
+        shift
+        exec bash "$repo/datasets/nors/run_mcp.sh" "$@"
+        ;;
     -h|--help|help)
         echo "usage: dvfisk-mcp <dataset>" >&2
-        echo "datasets: sers" >&2
+        echo "datasets: sers, nors" >&2
         exit 0
         ;;
     "")
         echo "usage: dvfisk-mcp <dataset>" >&2
-        echo "datasets: sers" >&2
+        echo "datasets: sers, nors" >&2
         exit 2
         ;;
     *)
-        echo "dvfisk-mcp: unknown dataset '$dataset' (available: sers)" >&2
+        echo "dvfisk-mcp: unknown dataset '$dataset' (available: sers, nors)" >&2
         exit 2
         ;;
 esac

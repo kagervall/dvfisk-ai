@@ -253,3 +253,193 @@ class DVFiskClient:
             params=params,
             stream=True,
         )
+
+    # -----------------------------------------------------------------
+    # NORS - aggregated data (one row per lake site)
+    # -----------------------------------------------------------------
+
+    def get_nors_aggregated_counties(self) -> list[str]:
+        """Return the county (län) names that have NORS data.
+
+        These are the short names used by the aggregated endpoint
+        (``Kalmar``), not the detail endpoint's ``Kalmar Län``.
+        """
+        data = self._get("nors/data-aggregerad/lan")
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of county names from "
+                "'nors/data-aggregerad/lan'"
+            )
+        return data
+
+    def get_nors_aggregated_basins(self) -> list[dict[str, Any]]:
+        """Return main drainage basins as ``{haroNr, haro}``."""
+        return self._get_list("nors/data-aggregerad/huvudavrinningsomraden")
+
+    def get_nors_aggregated_report(
+        self,
+        *,
+        county: str | None = None,
+        drainage_basin: int | None = None,
+        lake: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch the aggregated NORS report.
+
+        Args:
+            county: Short county name (``Kalmar``), sent as ``Lan``. The
+                detail endpoint wants ``Kalmar Län`` instead; the two are not
+                interchangeable.
+            drainage_basin: Main drainage basin code, sent as ``HaroNr``.
+            lake: Full lake identity (``631706-151419 Allgunnen``), sent as
+                ``Sjo``.
+
+        Note:
+            This endpoint has no date filters. An unknown value returns HTTP
+            200 with an empty list rather than an error, so callers must
+            validate against the local index before asking for a slice.
+        """
+        params = {
+            "Lan": county,
+            "HaroNr": drainage_basin,
+            "Sjo": lake,
+        }
+        return self._get_list("nors/data-aggregerad/rapport", params=params)
+
+    # -----------------------------------------------------------------
+    # NORS - catch detail (one row per net, species, and depth segment)
+    # -----------------------------------------------------------------
+
+    def get_nors_fangst_counties(self) -> list[str]:
+        """Return the detail endpoint's county names (``Kalmar Län``)."""
+        data = self._get("nors/fangst/lan")
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of county names from 'nors/fangst/lan'"
+            )
+        return data
+
+    def get_nors_fangst_municipalities(
+        self, *, county: str | None = None
+    ) -> list[str]:
+        """Return municipality (kommun) names, optionally within one county."""
+        data = self._get("nors/fangst/kommuner", params={"lan": county})
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of municipality names from "
+                "'nors/fangst/kommuner'"
+            )
+        return data
+
+    def get_nors_fangst_waters(
+        self, *, county: str | None = None, municipality: str | None = None
+    ) -> list[str]:
+        """Return lake/water names, optionally within a county or municipality."""
+        data = self._get(
+            "nors/fangst/vatten",
+            params={"lan": county, "kommun": municipality},
+        )
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of water names from 'nors/fangst/vatten'"
+            )
+        return data
+
+    def get_nors_fangst_report(
+        self,
+        *,
+        county: str,
+        municipality: str | None = None,
+        lake: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch per-net NORS catch detail.
+
+        Args:
+            county: Detail county name (``Kalmar Län``), sent as ``lan``.
+                Required by the API; an unknown value returns an empty list.
+            municipality: Municipality name, sent as ``kommun``. When combined
+                with ``lake`` the lake must belong to that municipality,
+                otherwise the API returns an empty list.
+            lake: Full lake identity, sent as ``vatten``.
+
+        Note:
+            There is no year filter. The smallest useful slice is one lake;
+            a whole county is 0.4-30 MB and the whole country ~274 MB.
+        """
+        params = {
+            "lan": county,
+            "kommun": municipality,
+            "vatten": lake,
+        }
+        return self._get_list(
+            "nors/fangst/rapport",
+            params=params,
+            stream=True,
+        )
+
+    # -----------------------------------------------------------------
+    # NORS - individual fish detail (one row per fish)
+    # -----------------------------------------------------------------
+
+    def get_nors_individ_counties(self) -> list[str]:
+        """Return the individual endpoint's county names (``Kalmar Län``)."""
+        data = self._get("nors/individ/lan")
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of county names from 'nors/individ/lan'"
+            )
+        return data
+
+    def get_nors_individ_municipalities(
+        self, *, county: str | None = None
+    ) -> list[str]:
+        """Return municipality (kommun) names, optionally within one county."""
+        data = self._get("nors/individ/kommuner", params={"lan": county})
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of municipality names from "
+                "'nors/individ/kommuner'"
+            )
+        return data
+
+    def get_nors_individ_waters(
+        self, *, county: str | None = None, municipality: str | None = None
+    ) -> list[str]:
+        """Return lake/water names, optionally within a county or municipality."""
+        data = self._get(
+            "nors/individ/vatten",
+            params={"lan": county, "kommun": municipality},
+        )
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                "Expected a JSON list of water names from 'nors/individ/vatten'"
+            )
+        return data
+
+    def get_nors_individ_report(
+        self,
+        *,
+        county: str,
+        municipality: str | None = None,
+        lake: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch NORS individual fish lengths.
+
+        Args:
+            county: Detail county name (``Kalmar Län``), sent as ``lan``.
+            municipality: Municipality name, sent as ``kommun``.
+            lake: Full lake identity, sent as ``vatten``.
+
+        Note:
+            This is one row per fish, roughly 4-6x the size of the catch
+            detail. Hydrate it only for length-distribution questions.
+        """
+        params = {
+            "lan": county,
+            "kommun": municipality,
+            "vatten": lake,
+        }
+        return self._get_list(
+            "nors/individ/rapport",
+            params=params,
+            stream=True,
+        )
