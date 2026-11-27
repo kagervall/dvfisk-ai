@@ -443,3 +443,227 @@ class DVFiskClient:
             params=params,
             stream=True,
         )
+
+    # -----------------------------------------------------------------
+    # KUL - coastal catch, individual sampling, and length distributions
+    # -----------------------------------------------------------------
+
+    def _get_string_list(
+        self, path: str, *, params: dict[str, Any] | None = None
+    ) -> list[str]:
+        data = self._get(path, params=params)
+        if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+            raise DVFiskResponseError(
+                f"Expected a JSON list of strings from '{path}'"
+            )
+        return data
+
+    def _get_int_list(
+        self, path: str, *, params: dict[str, Any] | None = None
+    ) -> list[int]:
+        data = self._get(path, params=params)
+        if not isinstance(data, list):
+            raise DVFiskResponseError(
+                f"Expected a JSON list from '{path}'"
+            )
+        try:
+            return [int(value) for value in data]
+        except (TypeError, ValueError) as exc:
+            raise DVFiskResponseError(
+                f"Expected integer years from '{path}'"
+            ) from exc
+
+    def get_kul_fangst_counties(self) -> list[str]:
+        """Return the county strings used by the KUL catch endpoint."""
+        return self._get_string_list("kul/fangst/lan")
+
+    def get_kul_fangst_locations(
+        self, *, county: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return ``{id, namn}`` locations, optionally within one county."""
+        return self._get_list(
+            "kul/fangst/lokaler", params={"lan": county}
+        )
+
+    def get_kul_fangst_fishing_types(
+        self, *, county: str | None = None, location_id: int | None = None
+    ) -> list[str]:
+        """Return the fishing-type names for one location."""
+        return self._get_string_list(
+            "kul/fangst/fisken",
+            params={"lan": county, "lokalId": location_id},
+        )
+
+    def get_kul_fangst_years(
+        self,
+        *,
+        county: str | None = None,
+        location_id: int | None = None,
+        fishing: str | None = None,
+    ) -> list[int]:
+        """Return the years available for one location and fishing type."""
+        return self._get_int_list(
+            "kul/fangst/ar",
+            params={
+                "lan": county,
+                "lokalId": location_id,
+                "fiske": fishing,
+            },
+        )
+
+    def get_kul_fangst_report(
+        self,
+        *,
+        county: str,
+        location_id: int,
+        fishing: str,
+        years: list[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch per-station KUL catch rows for one location and fishing type.
+
+        Omitting ``years`` returns every year the API has for the combination.
+        """
+        params = {
+            "lan": county,
+            "lokalId": location_id,
+            "fiske": fishing,
+            "ar": years,
+        }
+        return self._get_list(
+            "kul/fangst/rapport", params=params, stream=True
+        )
+
+    def get_kul_individ_counties(self) -> list[str]:
+        """Return the county strings used by the KUL individual endpoint."""
+        return self._get_string_list("kul/individprovtagningar/lan")
+
+    def get_kul_individ_locations(
+        self, *, county: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return ``{id, namn}`` locations for individual sampling."""
+        return self._get_list(
+            "kul/individprovtagningar/lokaler", params={"lan": county}
+        )
+
+    def get_kul_individ_fishing_types(
+        self, *, county: str | None = None, location_id: int | None = None
+    ) -> list[str]:
+        """Return individual-sampling fishing types for one location."""
+        return self._get_string_list(
+            "kul/individprovtagningar/fisken",
+            params={"lan": county, "lokalId": location_id},
+        )
+
+    def get_kul_individ_years(
+        self,
+        *,
+        county: str | None = None,
+        location_id: int | None = None,
+        fishing: str | None = None,
+    ) -> list[int]:
+        """Return years available for individual sampling."""
+        return self._get_int_list(
+            "kul/individprovtagningar/ar",
+            params={
+                "lan": county,
+                "lokalId": location_id,
+                "fiske": fishing,
+            },
+        )
+
+    def get_kul_individ_report(
+        self,
+        *,
+        county: str,
+        location_id: int,
+        fishing: str,
+        years: list[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch one row per sampled fish for a location and fishing type."""
+        params = {
+            "lan": county,
+            "lokalId": location_id,
+            "fiske": fishing,
+            "ar": years,
+        }
+        return self._get_list(
+            "kul/individprovtagningar/rapport",
+            params=params,
+            stream=True,
+        )
+
+    def get_kul_langd_counties(self) -> list[str]:
+        """Return the county strings used by the KUL length endpoint."""
+        return self._get_string_list("kul/langd/lan")
+
+    def get_kul_langd_locations(
+        self, *, county: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return ``{id, namn}`` locations for length data."""
+        return self._get_list("kul/langd/lokaler", params={"lan": county})
+
+    def get_kul_langd_fishing_types(
+        self, *, county: str | None = None, location_id: int | None = None
+    ) -> list[str]:
+        """Return length-data fishing types for one location."""
+        return self._get_string_list(
+            "kul/langd/fisken",
+            params={"lan": county, "lokalId": location_id},
+        )
+
+    def get_kul_langd_years(
+        self,
+        *,
+        county: str | None = None,
+        location_id: int | None = None,
+        fishing: str | None = None,
+    ) -> list[int]:
+        """Return years available for length data."""
+        return self._get_int_list(
+            "kul/langd/ar",
+            params={
+                "lan": county,
+                "lokalId": location_id,
+                "fiske": fishing,
+            },
+        )
+
+    def get_kul_langd_species(
+        self,
+        *,
+        county: str | None = None,
+        location_id: int | None = None,
+        fishing: str | None = None,
+        years: list[int] | None = None,
+    ) -> list[str]:
+        """Return species with length data for one location and fishing type."""
+        return self._get_string_list(
+            "kul/langd/arter",
+            params={
+                "lan": county,
+                "lokalId": location_id,
+                "fiske": fishing,
+                "ar": years,
+            },
+        )
+
+    def get_kul_langd_report(
+        self,
+        *,
+        county: str,
+        location_id: int,
+        fishing: str,
+        years: list[int] | None = None,
+        species: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch aggregated length-class rows for one location and fishing type."""
+        params = {
+            "lan": county,
+            "lokalId": location_id,
+            "fiske": fishing,
+            "ar": years,
+            "art": species,
+        }
+        return self._get_list(
+            "kul/langd/rapport", params=params, stream=True
+        )

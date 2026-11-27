@@ -1,6 +1,6 @@
 ---
 name: sers
-description: Elfiske (SERS) från SLU DVFisk – lokaler, lokal_id, VIX-index och tidsserier per vattendrag. Använd denna skill för alla frågor om elfiske, VIX, öringtäthet, elfiskelokaler eller årsserier i rinnande vatten. Sjöprovfiske (NORS) ligger i nors-skillen; kustprovfiske (KUL) är planerat.
+description: Elfiske (SERS) från SLU DVFisk – lokaler, lokal_id, VIX-index och tidsserier per vattendrag. Använd denna skill för alla frågor om elfiske, VIX, öringtäthet, elfiskelokaler eller årsserier i rinnande vatten. Sjöprovfiske (NORS) ligger i nors-skillen och kustprovfiske (KUL) i kul-skillen.
 ---
 
 # SERS elfiske

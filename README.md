@@ -9,7 +9,7 @@ one MCP server per dataset.
 |---|---|---|
 | **SERS** | running water, electrofishing | implemented |
 | **NORS** | lakes, net fishing | implemented |
-| **KUL** | coast, fyke/net fishing | planned |
+| **KUL** | coast, fyke/net fishing | implemented |
 
 Each dataset keeps its own schema, build script, and tool names. The shared
 parts — API transport, SQLite plumbing, path resolution, error vocabulary —
@@ -87,6 +87,49 @@ county in one request (0.4–30 MB of catch detail) for cross-lake analyses;
 individual fish are opt-in. Analysis tools use the county cache for lakes that
 have no individual cache.
 
+## How KUL works
+
+KUL has no single aggregated report. The catalog is a crawl of the API
+hierarchy — county → location → fishing type → year — and is only about **101
+locations, 274 location/fishing combinations, and 1,489 year rows**. Detail is
+fetched for one location and fishing type, all years at once, and cached.
+
+```
+DVFisk API
+  ├─ kul/fangst/{lan,lokaler,fisken,ar}       catalog crawl
+  │    └─ data/kul/kul_catalog.json
+  │         └─ data/kul/kul.sqlite3           county, location, fishing_type, year
+  └─ kul/{fangst,langd,individprovtagningar}/rapport
+       └─ data/kul/kul.sqlite3                detail, per location+fiske, on demand
+```
+
+```bash
+# 1. Crawl the catalog (~9 s), then build the index
+python3 -m datasets.kul.fetch_kul
+python3 -m datasets.kul.build_db
+
+# 2. Query the catalog locally
+dvfisk kul info
+dvfisk kul resolve Askrikefjärden
+dvfisk kul locations --county "Stockholms län" --min-year 2020
+dvfisk kul location --id 203
+dvfisk kul fishing --location-id 203
+dvfisk kul years --location-id 203 --fiske "Nordiska nät augusti"
+
+# 3. Fetch one location/fiske, then analyse locally
+dvfisk kul hydrate 203 "Nordiska nät augusti"
+dvfisk kul fangst-summary --location-id 203 --fiske "Nordiska nät augusti" --year 2022
+dvfisk kul depth --location-id 203 --fiske "Nordiska nät augusti" --year 2022
+dvfisk kul length --location-id 203 --fiske "Nordiska nät augusti" --species Abborre --year 2022
+
+dvfisk kul hydrate 203 "Nordiska nät augusti" --individ
+dvfisk kul individ-summary --location-id 203 --fiske "Nordiska nät augusti" --year 2022
+```
+
+`hydrate_kul` fetches catch detail and aggregated length classes by default;
+individual sampled fish are opt-in because they are larger. All years for the
+combination arrive in one request and are cached for 168 h.
+
 ## Requirements
 
 Python 3.10+ with `requests` and, for the MCP server, the MCP SDK:
@@ -145,10 +188,11 @@ sqlite3 -header -column data/nors/nors.sqlite3 \
 
 ## Use from an AI agent
 
-`datasets/sers/mcp_server.py` and `datasets/nors/mcp_server.py` expose each
-index over MCP (stdio) so Hermes, opencode, and other agents get the
-`lokal_id` lookup / VIX hydration and the lake / EQR8 / detail queries as
-typed tools instead of shell calls.
+`datasets/sers/mcp_server.py`, `datasets/nors/mcp_server.py`, and
+`datasets/kul/mcp_server.py` expose each index over MCP (stdio) so Hermes,
+opencode, and other agents get the `lokal_id` lookup / VIX hydration, the
+lake / EQR8 / detail queries, and the coastal location / fishing-type / catch
+queries as typed tools instead of shell calls.
 
 Two launchers in `bin/` remove the repository path from every client config:
 
@@ -159,18 +203,21 @@ ln -sfn "$PWD/bin/dvfisk-mcp" ~/.local/bin/dvfisk-mcp
 # opencode: register once, globally
 opencode mcp add sers --global -- dvfisk-mcp sers
 opencode mcp add nors --global -- dvfisk-mcp nors
+opencode mcp add kul --global -- dvfisk-mcp kul
 opencode mcp list
 
-# Hermes: add the mcp_servers blocks from docs/agents.md and
-# docs/nors/agents.md to ~/.hermes/config.yaml (and skills.external_dirs or a
-# symlink so the skills are found), then:
+# Hermes: add the mcp_servers blocks from docs/agents.md,
+# docs/nors/agents.md, and docs/kul/agents.md to ~/.hermes/config.yaml (and
+# skills.external_dirs or a symlink so the skills are found), then:
 hermes mcp test sers
 hermes mcp test nors
+hermes mcp test kul
 ```
 
-Within this repository both servers are already registered in
-`.opencode/opencode.json`, and `skills/sers/SKILL.md` plus
-`skills/nors/SKILL.md` are discovered as skills. SERS gets this workflow:
+Within this repository all three servers are already registered in
+`.opencode/opencode.json`, and `skills/sers/SKILL.md`,
+`skills/nors/SKILL.md`, plus `skills/kul/SKILL.md` are discovered as skills.
+SERS gets this workflow:
 
 ```
 resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_series(...)
@@ -213,10 +260,36 @@ use `status_summary` / `compare_lakes`.
 | `list_fields` | The column dictionary for `npue_3`, `nMört131_140`, `b_P`, … |
 | `snapshot_info` | Data age, hash, and hydrated lakes |
 
+KUL gets the catalog-first workflow:
+
+```
+resolve_name("Askrikefjärden") → find_locations / get_location
+  → list_fishing_types / list_years → hydrate_kul(lokal_id, fiske)
+  → fangst_summary / depth_summary / length_distribution
+  → hydrate_kul(..., include_individ=True) → individ_summary
+```
+
+| KUL tool | Purpose |
+|---|---|
+| `resolve_name` | Exact county, location, or fishing-type name |
+| `find_locations` | **The catalog lookup.** County, name, fiske, years, species |
+| `get_location` | One location with fishing types, years, species, detail status |
+| `list_fishing_types` | Exact `fiske` strings for one location |
+| `list_years` | Years available for one location/fiske |
+| `hydrate_kul` | All years for one location/fiske; catch + length by default |
+| `fangst_summary` | Per-species count, weight, CPUE, BPUE |
+| `depth_summary` | Catch and CPUE by depth stratum |
+| `length_distribution` | 1 cm classes or individual lengths |
+| `individ_summary` | Age, sex, length, weight from sampled fish |
+| `fangst_rows` | Raw per-station rows, field-selectable |
+| `list_fields` | The KUL column dictionary and units |
+| `snapshot_info` | Catalog age, hash, and hydrated combinations |
+
 Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
-`SERS_ALLOW_REFRESH`, and the `NORS_*` equivalents), response shapes, and
-multi-agent concurrency are in [docs/agents.md](docs/agents.md) and
-[docs/nors/agents.md](docs/nors/agents.md).
+`SERS_ALLOW_REFRESH`, and the `NORS_*` / `KUL_*` equivalents), response
+shapes, and multi-agent concurrency are in [docs/agents.md](docs/agents.md),
+[docs/nors/agents.md](docs/nors/agents.md), and
+[docs/kul/agents.md](docs/kul/agents.md).
 
 ## Layout
 
@@ -250,10 +323,21 @@ multi-agent concurrency are in [docs/agents.md](docs/agents.md) and
 | `docs/nors/agents.md` | NORS agent integration guide and registration |
 | `docs/nors/database.md` | NORS schema reference, limitations, and example queries |
 | `tests/test_nors_core.py` | NORS core and hydration tests |
+| `datasets/kul/fetch_kul.py` | Crawls the KUL catalog (county → location → fiske → year) |
+| `datasets/kul/build_db.py` | Builds `data/kul/kul.sqlite3` from the catalog |
+| `datasets/kul/kul_labels.py` | Field labels, units, notes, and species aliases |
+| `datasets/kul/kul_core.py` | Catalog query and detail-hydration layer |
+| `datasets/kul/kul_index.py` | CLI over `kul_core` |
+| `datasets/kul/mcp_server.py` | KUL MCP server (stdio) |
+| `datasets/kul/run_mcp.sh` | Dataset launcher used by `dvfisk-mcp` and the project config |
+| `skills/kul/SKILL.md` | KUL agent skill |
+| `docs/kul/agents.md` | KUL agent integration guide and registration |
+| `docs/kul/database.md` | KUL catalog schema, limitations, and example queries |
+| `tests/test_kul_core.py` | KUL catalog, hydration, and analysis tests |
 
 One database per dataset (`data/sers/sers.sqlite3`,
-`data/nors/nors.sqlite3`, later `data/kul/kul.sqlite3`) keeps rebuilds and
-hydration independent: a NORS schema change must not drop hydrated SERS detail.
+`data/nors/nors.sqlite3`, `data/kul/kul.sqlite3`) keeps rebuilds and hydration
+independent: a KUL catalog change must not drop hydrated SERS or NORS detail.
 
 ## Tests
 
@@ -262,8 +346,9 @@ python3 -m unittest discover -s tests -v
 ```
 
 The hydration tests stub the DVFisk client and use a temporary database, so
-they need no network. The snapshot tests run against `data/sers/sers.sqlite3`
-and `data/nors/nors.sqlite3` and skip when those databases have not been built.
+they need no network. The snapshot tests run against `data/sers/sers.sqlite3`,
+`data/nors/nors.sqlite3`, and `data/kul/kul.sqlite3` and skip when those
+databases have not been built.
 
 ## Data notes
 
@@ -305,4 +390,24 @@ definitions, provenance, and limitations.
 - `NORGE` has no detail endpoint, and 2026 data may be provisional.
 
 See [docs/nors/database.md](docs/nors/database.md) for the full NORS schema and
+limitations.
+
+### KUL notes
+
+- The catalog is county → location → fishing type → year; detail is one
+  location and one `fiske`, all years at once.
+- County strings are irregular and can span several counties; detail calls
+  need the exact `api_lan`.
+- `fiske` is a monitoring programme name, not a gear category.
+- Catch weight is **kg**, individual weight is **g**, length is **cm** in the
+  aggregated length table and **mm** for individual fish.
+- CPUE/BPUE count effort once per station observation (`obsid`), not per
+  species row.
+- `langd` is aggregated 1 cm classes; `individ` is a sample of fish, not the
+  full catch.
+- KUL has no EQR8/Aindex/Eindex; those belong to NORS.
+- Non-standard catches (`Skadad fångst ospecificerat`) are present and should
+  be filtered when only standardized catches are wanted.
+
+See [docs/kul/database.md](docs/kul/database.md) for the full KUL schema and
 limitations.

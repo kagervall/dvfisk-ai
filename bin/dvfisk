@@ -29,18 +29,21 @@ case "$dataset" in
     nors)
         module="datasets.nors.nors_index"
         ;;
+    kul)
+        module="datasets.kul.kul_index"
+        ;;
     -h|--help|help)
         echo "usage: dvfisk <dataset> <command> [options]" >&2
-        echo "datasets: sers, nors" >&2
+        echo "datasets: sers, nors, kul" >&2
         exit 0
         ;;
     "")
         echo "usage: dvfisk <dataset> <command> [options]" >&2
-        echo "datasets: sers, nors" >&2
+        echo "datasets: sers, nors, kul" >&2
         exit 2
         ;;
     *)
-        echo "dvfisk: unknown dataset '$dataset' (available: sers, nors)" >&2
+        echo "dvfisk: unknown dataset '$dataset' (available: sers, nors, kul)" >&2
         exit 2
         ;;
 esac

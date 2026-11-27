@@ -11,6 +11,11 @@
         "type": "local",
         "command": ["bash", "./datasets/nors/run_mcp.sh"],
         "cwd": "."
+      },
+      "kul": {
+        "type": "local",
+        "command": ["bash", "./datasets/kul/run_mcp.sh"],
+        "cwd": "."
       }
     }
   },
