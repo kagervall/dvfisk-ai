@@ -352,10 +352,10 @@ def schema_resource() -> str:
 @server.resource("sers://guide", mime_type="text/markdown")
 def guide_resource() -> str:
     """Workflow guide: how to combine the local index with VIX hydration."""
-    path = core.repo_root() / "docs" / "agents.md"
+    path = core.repo_root() / "docs" / "sers" / "agents.md"
     if path.exists():
         return path.read_text(encoding="utf-8")
-    return "# SERS agent guide\n\nSee docs/agents.md in the repository.\n"
+    return "# SERS agent guide\n\nSee docs/sers/agents.md in the repository.\n"
 
 
 def main() -> int:

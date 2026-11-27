@@ -206,7 +206,7 @@ opencode mcp add nors --global -- dvfisk-mcp nors
 opencode mcp add kul --global -- dvfisk-mcp kul
 opencode mcp list
 
-# Hermes: add the mcp_servers blocks from docs/agents.md,
+# Hermes: add the mcp_servers blocks from docs/sers/agents.md,
 # docs/nors/agents.md, and docs/kul/agents.md to ~/.hermes/config.yaml (and
 # skills.external_dirs or a symlink so the skills are found), then:
 hermes mcp test sers
@@ -287,7 +287,8 @@ resolve_name("Askrikefjärden") → find_locations / get_location
 
 Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
 `SERS_ALLOW_REFRESH`, and the `NORS_*` / `KUL_*` equivalents), response
-shapes, and multi-agent concurrency are in [docs/agents.md](docs/agents.md),
+shapes, and multi-agent concurrency are in
+[docs/sers/agents.md](docs/sers/agents.md),
 [docs/nors/agents.md](docs/nors/agents.md), and
 [docs/kul/agents.md](docs/kul/agents.md).
 
@@ -309,7 +310,7 @@ shapes, and multi-agent concurrency are in [docs/agents.md](docs/agents.md),
 | `bin/dvfisk` | `PATH` launcher: `dvfisk <dataset> <command>` |
 | `bin/dvfisk-mcp` | `PATH` launcher: `dvfisk-mcp <dataset>` |
 | `skills/sers/SKILL.md` | Agent skill: when and how to use the tools |
-| `docs/agents.md` | SERS agent integration guide and registration |
+| `docs/sers/agents.md` | SERS agent integration guide and registration |
 | `docs/sers/database.md` | Schema reference, limitations, and example queries |
 | `tests/test_sers_core.py` | Core-layer tests, including a two-writer hydration test |
 | `datasets/nors/fetch_nors.py` | Fetches the aggregate snapshot, reference lists, and optional municipality map |

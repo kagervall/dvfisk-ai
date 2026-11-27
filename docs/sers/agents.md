@@ -1,7 +1,7 @@
 # Using SERS from an AI agent
 
-> NORS has its own guide: [nors/agents.md](nors/agents.md), and KUL has
-> [kul/agents.md](kul/agents.md). The SERS tools and environment variables
+> NORS has its own guide: [nors/agents.md](../nors/agents.md), and KUL has
+> [kul/agents.md](../kul/agents.md). The SERS tools and environment variables
 > below are SERS-specific.
 
 The SERS index is exposed two ways over the same code path
@@ -380,7 +380,7 @@ The server is stateless and safe to run once per agent:
 - 916 sites have no `provplats_id` and cannot be joined to VIX detail; 162
   detail rows in the largest basin have no `provplats_id` and cannot be joined
   to a site. Both are documented in
-[`database.md`](sers/database.md).
+[`database.md`](database.md).
 - `lokal_id` is coordinate-derived and can change if a site is re-surveyed with
   corrected coordinates. Prefer `provplats_id` for a stable identity.
 - The database is a derived artifact. If a number has to be defensible, cite

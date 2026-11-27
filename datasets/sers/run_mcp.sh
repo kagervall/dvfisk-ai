@@ -9,7 +9,7 @@
 #   dvfisk-mcp sers
 #
 # Environment:
-#   SERS_DB, SERS_OFFLINE, SERS_ALLOW_REFRESH -- see docs/agents.md
+#   SERS_DB, SERS_OFFLINE, SERS_ALLOW_REFRESH -- see docs/sers/agents.md
 #   DVFISK_PYTHON (or legacy SERS_PYTHON) -- interpreter override
 set -euo pipefail
 
