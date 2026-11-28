@@ -3,6 +3,10 @@
 > NORS has its own guide: [nors/agents.md](../nors/agents.md), and KUL has
 > [kul/agents.md](../kul/agents.md). The SERS tools and environment variables
 > below are SERS-specific.
+>
+> Windows: use WSL2 and follow the Linux instructions. See
+> [windows.md](../windows.md); native Windows and Git Bash alone are not
+> supported.
 
 The SERS index is exposed two ways over the same code path
 (`datasets/sers/sers_core.py`):

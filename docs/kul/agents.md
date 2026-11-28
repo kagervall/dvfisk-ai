@@ -1,5 +1,9 @@
 # Using KUL from an AI agent
 
+> Windows: use WSL2 and follow the Linux instructions. See
+> [windows.md](../windows.md); native Windows and Git Bash alone are not
+> supported.
+
 KUL is exposed two ways over the same code path (`datasets/kul/kul_core.py`):
 
 | Surface | For | Entry point |

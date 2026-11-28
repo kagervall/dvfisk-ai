@@ -132,7 +132,8 @@ combination arrive in one request and are cached for 168 h.
 
 ## Requirements
 
-Python 3.10+ with `requests` and, for the MCP server, the MCP SDK:
+Python 3.10+ on Linux or **WSL2** with `requests` and, for the MCP server, the
+MCP SDK:
 
 ```bash
 python3 -m venv .venv
@@ -140,6 +141,18 @@ python3 -m venv .venv
 ```
 
 `data/` is gitignored; every file in it is rebuilt by the commands below.
+
+### Windows
+
+Native Windows is **not supported yet**. The CLI and MCP launchers are POSIX
+bash scripts, and the core modules use `fcntl` for hydration locks, which is
+not available in Windows Python. Git Bash alone is not sufficient because
+Python still runs as a native Windows process.
+
+Use **WSL2 with Ubuntu** and follow the Linux instructions. WSL2 provides the
+Linux Python, `fcntl`, bash, symlinks, and file-locking behavior the project
+expects. See [docs/windows.md](docs/windows.md) for installation, MCP
+registration from a Windows host, and filesystem notes.
 
 ## SERS usage
 
@@ -312,6 +325,7 @@ shapes, and multi-agent concurrency are in
 | `skills/sers/SKILL.md` | Agent skill: when and how to use the tools |
 | `docs/sers/agents.md` | SERS agent integration guide and registration |
 | `docs/sers/database.md` | Schema reference, limitations, and example queries |
+| `docs/windows.md` | Windows setup through WSL2 |
 | `tests/test_sers_core.py` | Core-layer tests, including a two-writer hydration test |
 | `datasets/nors/fetch_nors.py` | Fetches the aggregate snapshot, reference lists, and optional municipality map |
 | `datasets/nors/build_db.py` | Builds `data/nors/nors.sqlite3` from the snapshot |
