@@ -156,6 +156,16 @@ provfiskades.
 `latest_vix_value`, `latest_vix_class`, `has_detail`. Det är svaret på frågan
 och det underlag som behövs för att sedan fråga API:et om enskilda lokaler.
 
+Nivån är en del av svaret. `find_sites(haro_nr=...)` ger hela avrinningsområdet,
+inklusive biflöden; `find_sites(vattendrag="X")` ger bara lokaler på flödet.
+Redovisa båda nivåerna separat när användaren inte specificerat, och blanda inte
+siffrorna. Att båda nivåerna har samma `haro_nr` gör namnet inte tvetydigt — det
+gör bara siffrorna till två olika mått.
+
+En `truncated: true`-sida med `count < total` är inte en inventering. Bläddra med
+`offset`, eller kör CLI med högt `limit` och verifiera att `count == total`, innan
+du säger något om antalet lokaler.
+
 ## Recept: senaste årets data
 
 Frågan "vilka lokaler fiskades 2025?" besvaras av `find_sites(min_year=2025)`

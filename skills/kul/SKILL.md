@@ -5,10 +5,17 @@ description: Kustprovfiske (KUL) från SLU DVFisk – lokaler, fiskeår, fångst
 
 # KUL kustprovfiske
 
-Lokalt SQLite-index (`data/kul/kul.sqlite3`) med 101 lokaler, 274
-lokal/fiske-kombinationer och 1 489 fiskeår från 1988–2026. Katalogen
-(län → lokal → fiske → år) är alltid lokal. Detaljdata hämtas per lokal och
-fiske, alla år i ett anrop.
+Lokalt SQLite-index (`data/kul/kul.sqlite3`) med ett hundratal lokaler,
+några hundra lokal/fiske-kombinationer och omkring 1 500 fiskeår från
+1988–2026. Exakta tal rör sig mellan crawls — läs dem från `dvfisk kul
+info`, inte ur denna text. Katalogen (län → lokal → fiske → år) är alltid
+lokal. Detaljdata hämtas per lokal och fiske, alla år i ett anrop.
+
+**Indexet kan saknas.** Katalogen är gitignored och en ren checkout har inte
+alltid databasen. Saknas den: `python3 -m datasets.kul.fetch_kul` (crawl)
+följt av `python3 -m datasets.kul.build_db`. Kontrollera med `dvfisk kul
+info`. En rebuild tar bort hydraterad detalj, så detaljdata måste hämtas på
+nytt per lokal och fiske.
 
 ## Fyra regler
 

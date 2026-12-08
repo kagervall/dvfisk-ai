@@ -5,18 +5,22 @@ description: Sjöprovfiske (NORS) från SLU DVFisk – sjöar, provfiskeår, EQR
 
 # NORS sjöprovfiske
 
-Lokalt SQLite-index (`data/nors/nors.sqlite3`) med 4 099 sjöar och 4 328
-provfiskelokaler från 1952–2026. Hela aggregerade rapporten är bara ca 4 MB och
-finns alltid lokalt. Detaljdata (fångst per nät och individlängder) hämtas per
-sjö och cachas. Verktygen är MCP-verktyg med namnen nedan. Körs de inte, finns
-CLI-alternativet längst ner.
+Lokalt SQLite-index (`data/nors/nors.sqlite3`) med ett katalogunderlag av sjöar,
+provfiskelokaler och provfiskeår från 1952–2026. Exakta antal varierar mellan
+crawls — läs dem från `dvfisk nors info`, inte ur denna text. Hela aggregerade
+rapporten är bara ca 4 MB och finns alltid lokalt. Detaljdata (fångst per nät och
+individlängder) hämtas per sjö och cachas. Verktygen är MCP-verktyg med namnen
+nedan. Körs de inte, finns CLI-alternativet längst ner.
+
+**Indexet kan saknas.** Katalogen är gitignored och en ren checkout har inte
+alltid databasen. Saknas den: `python3 -m datasets.nors.fetch_nors` (snapshot +
+kommunkarta) följt av `python3 -m datasets.nors.build_db`. Kontrollera med
+`dvfisk nors info`. En rebuild tar bort hydraterad detalj, så detaljdata måste
+hämtas på nytt per sjö eller län.
 
 ## Fyra regler
 
-1. **Gissa aldrig namn.** Län stavas olika i de två endpointarna (`Kalmar` mot
-   `Kalmar Län`), sjönamn upprepas (`Stensjön` finns 23 gånger) och arter har
-   alias (`Gers`/`Gärs`, `Benlöja`/`Löja`). `resolve_name` ger rätt stavning och
-   det `lake_key` som behövs.
+1. **Gissa aldrig namn.** Län stavas olika i de två endpointarna (`Kalmar` mot `Kalmar Län`), sjönamn upprepas (`Stensjön` finns många gånger) och arter har alias (`Gers`/`Gärs`, `Benlöja`/`Löja`). `resolve_name` ger rätt stavning och det `lake_key` som behövs. Finns inte användarens term som exakt artsträng, byt inte till en närliggande art för att hitta "något": svara att strängen saknas, visa eventuella alternativ och fråga. En synonym i vardagligt språk är inte en match i datan.
 2. **Ett entydigt svar eller en fråga.** Ger `resolve_name` `ambiguous: true`
    eller `exact: false` ska du visa alternativen och fråga användaren i stället
    för att välja själv. Hämta inget förrän valet är gjort.
@@ -115,9 +119,10 @@ Samma fem klasser:
 | `O` | Otillräcklig |
 | `D` | Dålig |
 
-Index finns **bara för standardiserade provfisken** (`method = Stand`). 2 029
-av 4 328 lokaler har ett senaste EQR8; 2 299 saknar det. Ett saknat värde är
-inte noll.
+Index finns **bara för standardiserade provfisken** (`method = Stand`). Antalet
+lokaler med och utan senaste EQR8 varierar per crawl — läs det från
+`dvfisk nors info` eller `status_summary`, inte från den här texten. Ett saknat
+värde är inte noll.
 
 `eqr8_mapping` avgör om årsserien får användas:
 
@@ -155,9 +160,51 @@ kvar i `raw_names` på sammanställningar.
    eqr8_class="D")`.
 4. `count`/`lake_total` ger antalet. `latest_eqr8` och `eqr8_class` per rad.
 
-Säg att 2 299 lokaler saknar EQR8, så "alla sjöar" inte är samma som "alla
-sjöar med EQR8". `n_lakes` i `status_summary` räknar sjöar med minst en lokal i
-klassen; en sjö med flera lokaler kan förekomma i flera klasser.
+Eftersom många lokaler saknar EQR8 (kontrollera antalet med `status_summary`) är "alla sjöar" inte samma som "alla sjöar med EQR8". `n_lakes` i `status_summary` räknar sjöar med minst en lokal i klassen; en sjö med flera lokaler kan förekomma i flera klasser.
+
+## Recept: vilka lokaler provfiskades år X i län Y?
+
+1. `resolve_name("<län>")` → kort lännamn (t.ex. `Västerbotten`); använd
+   `api_lan` bara för detaljanrop.
+2. `find_lakes(county="<län>", min_year=X, max_year=X)` eller direkt
+   `lake_year` kopplad till `lake_site` och `lake`: `lake_year` är tabellen som
+   faktiskt säger vilket år som är provfiskat. `lake_site.last_year` är bara det
+   senaste året och får inte användas för ett historiskt år.
+3. Gruppera efter `method` (`Stand`, `Oklas`, `Inven`) och redovisa antal
+   lokaler och antal unika sjöar. `find_lakes` ger en rad per lokal;
+   `lake_total` räknar unika sjöar.
+4. `n_years`/`years_raw` visar hela serien, men för ett enskilt år är
+   `lake_year` auktoritativt.
+5. Aggregerat underlag ger metadata, senaste index och NPUE/WPUE. Fångst per
+   nät och längdfördelning kräver hydratisering.
+
+## Recept: rangordna lokaler efter latitud
+
+1. Hämta kandidatlokalerna med `find_lakes(species="<art>")` eller direkt
+   `lake_site` kopplad till `lake_species`; behåll `lake_key`, `lokal`,
+   `sweref99_n`, `sweref99_e`, `n_years`, `n_occasions`, `first_year`,
+   `last_year`.
+2. Räkna om SWEREF99 TM (`EPSG:3006`) till WGS84 med
+   `pyproj.Transformer.from_crs("EPSG:3006", "EPSG:4326", always_xy=True)`:
+   `lon, lat = tr.transform(e, n)`.
+3. Sortera på den räknade latituden, inte på `sweref99_n`. Norring är inte
+   latitud: i SWEREF99 TM beror norringen även på österkordinaten och kan
+   snurra ordningen för lokalerna som ligger nära varandra.
+4. Redovisa latitud (och längd om kartan krävs) och gör tydligt att ordningen
+   kommer från latituden.
+
+## Recept: arter per år för flera lokaler
+
+1. Hitta kandidater med `find_lakes(species="<art>")`; det säger bara att arten
+   förekommit vid något år.
+2. Hydratera sjön som kandidaten ligger i (eller använd redan hämtad
+   cache). `lake_species` och artslistan är en union och kan inte ge år.
+3. Använd `species_summary(lake_key=..., year=...)` eller detaljvärdet som
+   bevarar `lokal` och filtrera på exakt `species == "<art>"`. Summera antal
+   fiskar per år, inte antal rader: nollrader finns per nät/djupzon och ska
+   inte räknas som fångst.
+4. Har sjön flera lokaler, håll koll på `lokal`; lake-nivåresultat blandar
+   lokaler och ger inte lokalspecifika år.
 
 ## Recept: jämför sjöar
 
@@ -211,18 +258,23 @@ Säg det om frågan gäller bottennät specifikt.
 
 ## Vad datan inte säger
 
+* **`nätprovfiske` är inte ett fält.** Metoden är `Stand` (standardiserad
+  nätprovfiske), `Oklas` eller `Inven`. Fortsätt med året först och redovisa
+  metodfördelningen; filtrera till `Stand` först om användaren bekräftar att
+  bara standardiserat nät avses.
 * **Arter är inte knutna till år i aggregerade datan.** `fångadeArter` är
   unionen över alla år. Per-år-arter finns bara i `fangst`.
-* **EQR8 finns inte för alla.** Bara `Stand`; 2 299 lokaler saknar senaste
-  EQR8.
+* **EQR8 finns inte för alla.** Bara `Stand`; antalet som saknar värde
+  varierar per crawl — kontrollera med `status_summary`.
 * **Per-år-EQR8 kan inte alltid kopplas.** Bara när `eqr8_mapping` är
   `complete`.
 * **NPUE/WPUE är bottennät.** Pelagiska nät ingår inte.
 * **`nMört_*` slutar vid 150 mm.** Använd `individ` för hela fördelningen.
 * **`NORGE` saknar detalj-endpoint.**
-* **2026 kan vara preliminärt.** 100 rader har `last_year = 2026`.
-* **Sjönamn är inte unika.** 342 namn finns på flera sjöar; `Stensjön` 23
-  gånger. Använd `lake_key`.
+* **2026 kan vara preliminärt.** Antal rader med 2026 varierar; kontrollera i
+  databasen.
+* **Sjönamn är inte unika.** Många namn finns på flera sjöar; `Stensjön`
+  förekommer flera gånger. Använd `lake_key`.
 * **Stora sjöar har flera lokaler.** Vättern har 36. År och index är per
   `lokal`, inte per sjö.
 
