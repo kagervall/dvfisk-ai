@@ -65,7 +65,7 @@ Four rules follow from this:
 | `species_summary(lake_key, year?, net_type?)` | **Species composition and CPUE.** Requires lake or county detail. |
 | `depth_summary(lake_key, year?, net_type?)` | Catch per depth zone. Requires lake or county detail. |
 | `length_distribution(lake_key, species, ...)` | Length histogram. Requires `include_individ=True`. |
-| `catch_rows(lake_key, level="net"|"fish", ...)` | Raw detail rows; the escape hatch. |
+| `catch_rows(lake_key, level="net" or "fish", ...)` | Raw detail rows; the escape hatch. |
 | `status_summary(county?, basin_nr?, index?)` | **Status-class counts.** EQR8/Aindex/Eindex per H/G/M/O/D plus missing. |
 | `compare_lakes(lake_keys, year?)` | Side-by-side metadata, latest indices, CPUE and detail status. |
 | `list_fields(match?, scope?)` | **The column dictionary.** Find `npue_3`, `nMört131_140`, `b_P`, etc. |
@@ -235,7 +235,11 @@ with depth?"
 
 ```
 resolve_name("Allgunnen")
-  → lake Allgunnen, Kalmar, basin 75000 Alsterån, lake_key 631706-151419
+  → ambiguous: true; two lakes are named Allgunnen
+      631706-151419 Allgunnen, Kalmar, basin 75000 Alsterån
+      634690-142635 Allgunnen, Jönköping, basin 98000 Lagan
+  → ask which one is meant; the rest of this example uses the Kalmar lake,
+    lake_key 631706-151419
 
 get_lake(lake_key="631706-151419")
   → area 1,310 ha, max depth 16 m, 6 years, latest EQR8 0.39 (M)
@@ -347,10 +351,11 @@ The equivalent config:
 }
 ```
 
-This repository ships `.opencode/opencode.json` with both `sers` and `nors`
-registered and `skills` pointing at `./skills`, so opening the repository is
-enough. The project entry uses `bash ./datasets/nors/run_mcp.sh` so it also
-works on a machine where the launchers are not installed yet.
+This repository ships `.opencode/opencode.json` with `sers`, `nors`, and
+`kul` registered and `skills` pointing at `./skills`, so opening the
+repository is enough. The project entry for NORS uses
+`bash ./datasets/nors/run_mcp.sh` so it also works on a machine where the
+launchers are not installed yet.
 
 ### Hermes
 

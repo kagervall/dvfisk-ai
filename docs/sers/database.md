@@ -9,7 +9,7 @@ no site or stream filter, so the smallest useful slice is a drainage basin:
 the smallest basin is roughly 165 KB / 0.2 s, the largest 42 MB / 7 s, while
 the full report is roughly 360 MB / 100 s. Query the index to choose `haroNr`
 values, then hydrate only those into `vix_sampling` (see
-[`agents.md`](../agents.md)).
+[`agents.md`](agents.md)).
 
 - **Database file:** `data/sers/sers.sqlite3` (gitignored, ~20 MB, plus
   hydrated VIX detail)
@@ -34,7 +34,7 @@ dvfisk sers vix --basin 79080 --from-year 2020
 ```
 
 Agents use the same queries through the MCP server; see
-[`agents.md`](../agents.md).
+[`agents.md`](agents.md).
 
 Any SQLite client works:
 

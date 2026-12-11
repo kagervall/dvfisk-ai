@@ -205,4 +205,5 @@ dvfisk sers fields --match täthet
 
 `SERS_OFFLINE=1` stoppar nätverkshämtning; `SERS_DB` pekar ut en annan databas.
 
-Full dokumentation: `docs/sers/agents.md` och `docs/sers/database.md` i SERS-repot.
+Full dokumentation: `docs/sers/agents.md` och `docs/sers/database.md` i
+dvfisk-ai-repot.

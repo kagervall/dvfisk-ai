@@ -71,9 +71,9 @@ behövs.
 | `species_summary(lake_key, year?, net_type?)` | **Artfördelning och CPUE.** Kräver sjö- eller länscache. |
 | `depth_summary(lake_key, year?, net_type?)` | Fångst per djupzon. Kräver sjö- eller länscache. |
 | `status_summary(county?, basin_nr?, index?)` | **Statusklasser.** Antal sjöar per H/G/M/O/D plus saknade. |
-| `compare_lakes(lake_keys, year?)` | Jämför 2–10 sjöar sida vid sida. | |
+| `compare_lakes(lake_keys, year?)` | Jämför 2–10 sjöar sida vid sida. |
 | `length_distribution(lake_key, species, ...)` | Längdfördelning. Kräver `include_individ=True`. |
-| `catch_rows(lake_key, level="net"|"fish", ...)` | Råa detaljrader; sista utvägen. |
+| `catch_rows(lake_key, level="net" or "fish", ...)` | Råa detaljrader; sista utvägen. |
 | `list_fields(match?, scope?)` | **Kolumnordlistan.** Hitta `npue_3`, `nMört131_140`, `b_P`. |
 | `snapshot_info()` | Du behöver veta hur gammal datan är. |
 

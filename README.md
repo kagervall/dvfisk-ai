@@ -1,9 +1,21 @@
 # dvfisk-ai
 
 Tools for the three **SLU DVFisk** monitoring datasets: the **Swedish
-Electrofishing Register (SERS)**, **NORS** lake surveys, and (planned) coastal
-**KUL**. One repository, one virtualenv, one shared library; one database and
-one MCP server per dataset.
+Electrofishing Register (SERS)**, **NORS** lake surveys, and coastal **KUL**.
+One repository, one virtualenv, one shared library; one database and one MCP
+server per dataset.
+
+The tools let an AI agent search the three datasets and extract data from
+them. Searching runs against a local index, and detail for one basin, lake or
+coastal location is fetched only when a question needs it. Questions they can
+answer include:
+
+- **SERS:** Which sites in Rickleån have VIX data, and what did the VIX index
+  look like after 2015?
+- **NORS:** How many lakes in Kalmar are in each ecological status class
+  (EQR8)?
+- **KUL:** Which species were caught in Askrikefjärden in 2022, and how did
+  the catch vary with depth?
 
 | Dataset | Environment | Status |
 |---|---|---|
@@ -15,38 +27,77 @@ Each dataset keeps its own schema, build script, and tool names. The shared
 parts — API transport, SQLite plumbing, path resolution, error vocabulary —
 live in [`dvfisk/`](dvfisk).
 
-## How SERS works
+## Installation
 
-The index is not a copy of the register for its own sake: the VIX detail
-endpoint has no site or stream filter, so the smallest useful request is a
-drainage basin. Querying locally to choose `haroNr` values turns a ~360 MB /
-100 s download into ~165 KB / 0.2 s per basin.
+Python 3.10+ on Linux or **WSL2**, with `requests` and, for the MCP server,
+the MCP SDK:
 
-```
-DVFisk API
-  ├─ sers/data-aggregerad/rapport          one JSON array, ~20 MB
-  │    └─ data/sers/sers_aggregerad_rapport.json
-  │         └─ data/sers/sers.sqlite3      site, site_year, site_species
-  └─ sers/data-vix/rapport                 per basin, on demand
-       └─ data/sers/sers.sqlite3           + vix_sampling, vix_cache
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+source .venv/bin/activate
 ```
 
-## How NORS works
+The `python3 -m …` commands in this README import `requests`, so they need
+the virtualenv active in the shell that runs them. The `dvfisk` and
+`dvfisk-mcp` launchers do not: each finds the repository's `.venv` on its own.
 
-NORS is small at the aggregate level: the whole report is about **4 MB and
-4,328 rows**, so it is indexed completely. Lake metadata, sampled years,
-species, the latest EQR8/Aindex/Eindex, area and depth are answered locally.
-The detail endpoints are fetched per lake on demand, because they have no year
-filter and one lake is the smallest useful slice.
+Install the two launchers once per machine, from the repository root. They
+find the repository from their own location, so no config needs a repository
+path, a `cwd`, or a virtualenv path:
 
+```sh
+mkdir -p ~/.local/bin
+ln -sfn "$PWD/bin/dvfisk" ~/.local/bin/dvfisk
+ln -sfn "$PWD/bin/dvfisk-mcp" ~/.local/bin/dvfisk-mcp
 ```
-DVFisk API
-  ├─ nors/data-aggregerad/rapport       one JSON array, ~4 MB
-  │    └─ data/nors/nors_aggregerad_rapport.json
-  │         └─ data/nors/nors.sqlite3   lake, lake_site, lake_year, lake_species
-  └─ nors/fangst|individ/rapport        per lake, on demand
-       └─ data/nors/nors.sqlite3        + fangst, individ, nors_cache
+
+`data/` is gitignored; every file in it is rebuilt by the fetch and build
+commands.
+
+### Windows
+
+Native Windows is **not supported yet**. The CLI and MCP launchers are POSIX
+bash scripts, and the core modules use `fcntl` for hydration locks, which is
+not available in Windows Python. Git Bash alone is not sufficient because
+Python still runs as a native Windows process.
+
+Use **WSL2 with Ubuntu** and follow the Linux instructions. WSL2 provides the
+Linux Python, `fcntl`, bash, symlinks, and file-locking behavior the project
+expects. See [docs/windows.md](docs/windows.md) for installation, MCP
+registration from a Windows host, and filesystem notes.
+
+## Command-line usage
+
+The `dvfisk` launcher runs a dataset's CLI from anywhere. The steps are the
+same for each dataset: fetch, build, query, then fetch detail for one slice
+and analyse it locally.
+
+### SERS
+
+```bash
+# 1. Snapshot the aggregated report (one API request, ~5 s)
+python3 -m datasets.sers.fetch_sers
+
+# 2. Build the SQLite index
+python3 -m datasets.sers.build_db
+
+# 3. Query it
+dvfisk sers info
+dvfisk sers counties
+dvfisk sers basins --min-year 2020
+dvfisk sers streams --lan Blekinge
+dvfisk sers sites --basin 79080
+dvfisk sers plan --limit 10
+
+# 4. Fetch per-year VIX detail for one basin, then query it locally
+dvfisk sers hydrate 79080
+dvfisk sers vix --basin 79080 --from-year 2020
+dvfisk sers vix --basin 79080 --fields abbor,viXh
+dvfisk sers fields --match täthet
 ```
+
+### NORS
 
 ```bash
 # 1. Snapshot, reference lists, optional kommun -> sjö mapping
@@ -76,32 +127,12 @@ dvfisk nors compare 631706-151419 625881-143651 --year 2022
 dvfisk nors fields --match npue
 ```
 
-`fetch_nors` skips existing snapshots unless you pass `--force`, and fetches
-the municipality mapping by default (`--no-municipalities` skips it).
-`build_db` refuses to replace an existing database unless you pass
-`--rebuild`. Every CLI command accepts `--json` and then prints the same
-response the MCP tools return.
-
 `hydrate_lake` fetches one lake. `hydrate_county` fetches every lake in a
 county in one request (0.4–30 MB of catch detail) for cross-lake analyses;
 individual fish are opt-in. Analysis tools use the county cache for lakes that
 have no individual cache.
 
-## How KUL works
-
-KUL has no single aggregated report. The catalog is a crawl of the API
-hierarchy — county → location → fishing type → year — and is only about **101
-locations, 274 location/fishing combinations, and 1,489 year rows**. Detail is
-fetched for one location and fishing type, all years at once, and cached.
-
-```
-DVFisk API
-  ├─ kul/fangst/{lan,lokaler,fisken,ar}       catalog crawl
-  │    └─ data/kul/kul_catalog.json
-  │         └─ data/kul/kul.sqlite3           county, location, fishing_type, year
-  └─ kul/{fangst,langd,individprovtagningar}/rapport
-       └─ data/kul/kul.sqlite3                detail, per location+fiske, on demand
-```
+### KUL
 
 ```bash
 # 1. Crawl the catalog (~9 s), then build the index
@@ -130,64 +161,19 @@ dvfisk kul individ-summary --location-id 203 --fiske "Nordiska nät augusti" --y
 individual sampled fish are opt-in because they are larger. All years for the
 combination arrive in one request and are cached for 168 h.
 
-## Requirements
-
-Python 3.10+ on Linux or **WSL2** with `requests` and, for the MCP server, the
-MCP SDK:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-```
-
-`data/` is gitignored; every file in it is rebuilt by the commands below.
-
-### Windows
-
-Native Windows is **not supported yet**. The CLI and MCP launchers are POSIX
-bash scripts, and the core modules use `fcntl` for hydration locks, which is
-not available in Windows Python. Git Bash alone is not sufficient because
-Python still runs as a native Windows process.
-
-Use **WSL2 with Ubuntu** and follow the Linux instructions. WSL2 provides the
-Linux Python, `fcntl`, bash, symlinks, and file-locking behavior the project
-expects. See [docs/windows.md](docs/windows.md) for installation, MCP
-registration from a Windows host, and filesystem notes.
-
-## SERS usage
-
-The `dvfisk` launcher (see [Use from an AI agent](#use-from-an-ai-agent)) runs
-the dataset CLI from anywhere:
-
-```bash
-# 1. Snapshot the aggregated report (one API request, ~5 s)
-python3 -m datasets.sers.fetch_sers
-
-# 2. Build the SQLite index
-python3 -m datasets.sers.build_db
-
-# 3. Query it
-dvfisk sers info
-dvfisk sers counties
-dvfisk sers basins --min-year 2020
-dvfisk sers streams --lan Blekinge
-dvfisk sers sites --basin 79080
-dvfisk sers plan --limit 10
-
-# 4. Fetch per-year VIX detail for one basin, then query it locally
-dvfisk sers hydrate 79080
-dvfisk sers vix --basin 79080 --from-year 2020
-dvfisk sers vix --basin 79080 --fields abbor,viXh
-dvfisk sers fields --match täthet
-```
+### Common to all three datasets
 
 The module forms work without the launcher, e.g.
 `python3 -m datasets.sers.sers_index info`.
 
-`fetch_sers` skips an existing snapshot unless you pass `--force`. Add `--csv`
-if you also want a human-readable `data/sers/*.csv` export. `build_db` refuses
-to replace an existing database unless you pass `--rebuild`. Every CLI command
-accepts `--json` and then prints the same response the MCP tools return.
+Every fetch script skips an existing snapshot or catalog unless you pass
+`--force`, and every `build_db` refuses to replace an existing database unless
+you pass `--rebuild`. Every CLI command accepts `--json` and then prints the
+same response the MCP tools return.
+
+`fetch_sers` and `fetch_nors` also take `--csv`, for a human-readable
+`data/sers/*.csv` or `data/nors/*.csv` export. `fetch_nors` fetches the
+municipality mapping by default; `--no-municipalities` skips it.
 
 Any SQLite client works too:
 
@@ -207,12 +193,10 @@ opencode, and other agents get the `lokal_id` lookup / VIX hydration, the
 lake / EQR8 / detail queries, and the coastal location / fishing-type / catch
 queries as typed tools instead of shell calls.
 
-Two launchers in `bin/` remove the repository path from every client config:
+With the launchers from [Installation](#installation) in place, register each
+server once per client. No client config needs a repository path:
 
 ```sh
-ln -sfn "$PWD/bin/dvfisk" ~/.local/bin/dvfisk
-ln -sfn "$PWD/bin/dvfisk-mcp" ~/.local/bin/dvfisk-mcp
-
 # opencode: register once, globally
 opencode mcp add sers --global -- dvfisk-mcp sers
 opencode mcp add nors --global -- dvfisk-mcp nors
@@ -230,7 +214,7 @@ hermes mcp test kul
 Within this repository all three servers are already registered in
 `.opencode/opencode.json`, and `skills/sers/SKILL.md`,
 `skills/nors/SKILL.md`, plus `skills/kul/SKILL.md` are discovered as skills.
-SERS gets this workflow:
+The tables below list the main tools of each server. SERS gets this workflow:
 
 ```
 resolve_name("Rickleån") → find_sites(...) → hydrate_basin(24000) → vix_series(...)
@@ -298,9 +282,9 @@ resolve_name("Askrikefjärden") → find_locations / get_location
 | `list_fields` | The KUL column dictionary and units |
 | `snapshot_info` | Catalog age, hash, and hydrated combinations |
 
-Registration detail, environment variables (`SERS_DB`, `SERS_OFFLINE`,
-`SERS_ALLOW_REFRESH`, and the `NORS_*` / `KUL_*` equivalents), response
-shapes, and multi-agent concurrency are in
+The full tool lists, registration detail, environment variables (`SERS_DB`,
+`SERS_OFFLINE`, `SERS_ALLOW_REFRESH`, and the `NORS_*` / `KUL_*` equivalents),
+response shapes, and multi-agent concurrency are in
 [docs/sers/agents.md](docs/sers/agents.md),
 [docs/nors/agents.md](docs/nors/agents.md), and
 [docs/kul/agents.md](docs/kul/agents.md).
@@ -364,6 +348,55 @@ The hydration tests stub the DVFisk client and use a temporary database, so
 they need no network. The snapshot tests run against `data/sers/sers.sqlite3`,
 `data/nors/nors.sqlite3`, and `data/kul/kul.sqlite3` and skip when those
 databases have not been built.
+
+## How SERS works
+
+The index is not a copy of the register for its own sake: the VIX detail
+endpoint has no site or stream filter, so the smallest useful request is a
+drainage basin. Querying locally to choose `haroNr` values turns a ~360 MB /
+100 s download into ~165 KB / 0.2 s per basin.
+
+```
+DVFisk API
+  ├─ sers/data-aggregerad/rapport          one JSON array, ~20 MB
+  │    └─ data/sers/sers_aggregerad_rapport.json
+  │         └─ data/sers/sers.sqlite3      site, site_year, site_species
+  └─ sers/data-vix/rapport                 per basin, on demand
+       └─ data/sers/sers.sqlite3           + vix_sampling, vix_cache
+```
+
+## How NORS works
+
+NORS is small at the aggregate level: the whole report is about **4 MB and
+4,328 rows**, so it is indexed completely. Lake metadata, sampled years,
+species, the latest EQR8/Aindex/Eindex, area and depth are answered locally.
+The detail endpoints are fetched per lake on demand, because they have no year
+filter and one lake is the smallest useful slice.
+
+```
+DVFisk API
+  ├─ nors/data-aggregerad/rapport       one JSON array, ~4 MB
+  │    └─ data/nors/nors_aggregerad_rapport.json
+  │         └─ data/nors/nors.sqlite3   lake, lake_site, lake_year, lake_species
+  └─ nors/fangst|individ/rapport        per lake, on demand
+       └─ data/nors/nors.sqlite3        + fangst, individ, nors_cache
+```
+
+## How KUL works
+
+KUL has no single aggregated report. The catalog is a crawl of the API
+hierarchy — county → location → fishing type → year — and is only about **101
+locations, 274 location/fishing combinations, and 1,489 year rows**. Detail is
+fetched for one location and fishing type, all years at once, and cached.
+
+```
+DVFisk API
+  ├─ kul/fangst/{lan,lokaler,fisken,ar}       catalog crawl
+  │    └─ data/kul/kul_catalog.json
+  │         └─ data/kul/kul.sqlite3           county, location, fishing_type, year
+  └─ kul/{fangst,langd,individprovtagningar}/rapport
+       └─ data/kul/kul.sqlite3                detail, per location+fiske, on demand
+```
 
 ## Data notes
 

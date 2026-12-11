@@ -66,7 +66,11 @@ git clone https://github.com/kagervall/dvfisk-ai.git
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+source .venv/bin/activate
 ```
+
+Keep the virtualenv active for step 5: the fetch and build commands import
+`requests`, which the pip step above installs into `.venv`.
 
 Verify the dependency that native Windows lacks:
 

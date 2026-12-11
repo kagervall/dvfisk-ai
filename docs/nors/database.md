@@ -225,8 +225,9 @@ rows; `species_alias(alias, canonical)` maps `Gers` → `Gärs` and `Benlöja` �
 
 ### `lake_municipality`
 
-`lake_key`, `kommun`, `lan`. Optional, built from `fetch_nors.py`'s
-`--municipalities` mapping. A lake can belong to more than one municipality.
+`lake_key`, `kommun`, `lan`. Optional, built from the municipality mapping
+that `fetch_nors.py` writes by default; `--no-municipalities` skips it. A lake
+can belong to more than one municipality.
 
 ### `nors_cache`
 

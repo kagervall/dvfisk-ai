@@ -262,10 +262,11 @@ The equivalent config:
 }
 ```
 
-This repository ships `.opencode/opencode.json` with `sers` registered and
-`skills` pointing at `./skills`, so opening the repository is enough. That
-project entry uses `bash ./datasets/sers/run_mcp.sh` so it also works on a
-machine where the launchers are not installed yet.
+This repository ships `.opencode/opencode.json` with `sers`, `nors`, and
+`kul` registered and `skills` pointing at `./skills`, so opening the
+repository is enough. The project entry for SERS uses
+`bash ./datasets/sers/run_mcp.sh` so it also works on a machine where the
+launchers are not installed yet.
 
 ### Hermes
 
