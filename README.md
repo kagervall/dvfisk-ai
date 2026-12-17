@@ -7,8 +7,11 @@ server per dataset.
 
 The tools let an AI agent search the three datasets and extract data from
 them. Searching runs against a local index, and detail for one basin, lake or
-coastal location is fetched only when a question needs it. Questions they can
-answer include:
+coastal location is fetched only when a question needs it. An MCP server
+and/or command line tools can query the APIs served by dvfisk.slu.se, and
+SKILL.md files contain instructions on how your agent can use the tools.
+Fetched data is cached locally for efficiency. Examples of plain language
+questions that can be answered:
 
 - **SERS:** Which sites in Rickleån have VIX data, and what did the VIX index
   look like after 2015?
